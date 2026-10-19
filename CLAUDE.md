@@ -61,8 +61,18 @@ CLI 以**当前工作目录**为目标项目根，配置读 `.fengchao/config.ya
 
 ## Dogfooding
 
-本仓库自身用 FengChao 记录开发（`init --memory-only` 布局，见 `fengchao/`）。每次真实交付后用 `maintain` 记录；规划用 `plan` 记录。这既是活示例也是验收要求。
+本仓库自身用 FengChao 记录开发（见 `fengchao/`）。每次真实交付后用 `maintain` 记录；规划用 `plan` 记录。这既是活示例也是验收要求。
+
+注意：本仓库的 hooks 与 marker 注入直接指向源码路径 `skills/fengchao-business-memory/scripts/fengchao.py`（clone 即可用，且实时验证最新代码），**勿在本仓库运行全量 `init`/`upgrade`**——那会生成 `.fengchao/skill/` 副本并把注入路径改回副本（运行时产物已被 `.gitignore` 排除，不入库）。
 
 ## 内容语言约定
 
 生成的记忆产物默认中文（`language: zh-CN`，`--language en` 有英文模板集）；代码标识符用英文、注释中文；测试断言依赖模板文案，改动措辞需同步测试。
+
+<!-- FENGCHAO-BUSINESS-MEMORY:START -->
+## FengChaoSkills 业务记忆
+
+- 新会话先读 `fengchao/FENGWANG.md`，按 `fengchao/memory-map.md` 路由最小必要上下文。
+- 触发边界：仅真实开发交付后维护记忆；讨论、Plan 模式、只读分析不写 task-records/changelog。
+- 交付后执行 `python3 skills/fengchao-business-memory/scripts/fengchao.py maintain ...`；完整规则见 `skills/fengchao-business-memory/SKILL.md`，读取并遵循。
+<!-- FENGCHAO-BUSINESS-MEMORY:END -->

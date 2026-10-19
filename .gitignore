@@ -48,3 +48,9 @@ build/
 
 # Local reference projects are not part of the distributable toolkit.
 /参考案例/
+
+# FengChao dogfooding 运行时产物（init 从 skills/ 源码生成，各机器本地重建，不入库；
+# 本仓库 hooks/命令直接指向 skills/ 源码路径，见 CLAUDE.md「Dogfooding」）
+.fengchao/skill/
+.claude/commands/
+.claude/skills/

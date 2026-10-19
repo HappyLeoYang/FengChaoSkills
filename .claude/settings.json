@@ -1,3 +1,27 @@
 {
-  "includeCoAuthoredBy": false
+  "includeCoAuthoredBy": false,
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PROJECT_DIR:-.}/skills/fengchao-business-memory/scripts/fengchao.py\" hook session-start",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PROJECT_DIR:-.}/skills/fengchao-business-memory/scripts/fengchao.py\" hook stop-gate",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
 }
