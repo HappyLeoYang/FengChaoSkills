@@ -30,3 +30,15 @@
 - 实际开发完成后必须生成不可变任务记录和 changelog。
 - 只有稳定、已落地的业务事实才能合并进 `business-context/`。
 - 每条当前业务认知都应能追溯到任务记录或 changelog。
+
+<!-- FENGCHAO:domains:START -->
+### 主题导航
+
+- [distribution](domains/domain-distribution.md) · 发布与分发契约
+- [general](project-facts.md) · 事实登记确凿性阈值
+- [installer](domains/domain-installer.md) · 低侵入安装契约
+- [memory](domains/domain-memory.md) · 确凿事实登记、项目共享热点 / 记忆热点
+- [memory-model](domains/domain-memory-model.md) · 真相层唯一现行原则、migrate 链接改写边界、maintain 来源链接归一契约
+- [reliability](domains/domain-reliability.md) · 记忆维护硬门禁
+- [routing](domains/domain-routing.md) · 路由打分与预算契约 / 蜂王检索
+<!-- FENGCHAO:domains:END -->

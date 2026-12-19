@@ -9,6 +9,14 @@ templates/ 与 adapters/ 由 `export-templates` 子命令生成，勿手改。
 from __future__ import annotations
 
 import argparse
+import contextlib
+import contextvars
+import hashlib
+import io
+import time
+import tempfile
+import stat
+import uuid
 import datetime as dt
 import difflib
 import json
@@ -18,10 +26,10 @@ import re
 import shutil
 import subprocess
 import sys
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 # ---------------------------------------------------------------------------
 # 常量
@@ -62,7 +70,7 @@ AGENT_COMMAND_PATHS = {
 }
 
 # 记录文件命名：YYYY-MM-DD_NNN_标题slug.md
-RECORD_FILE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})_(\d{3})_.+\.md$")
+RECORD_FILE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})_(\d{3,})_.+\.md$")
 LINK_RE = re.compile(r"\[[^\]]+\]\((?!https?://|#|mailto:)([^)]+)\)")
 RULE_HEADING_RE = re.compile(r"^###\s+(?:规则：|Rule:\s*)(.+?)\s*$")
 FACT_HEADING_RE = re.compile(r"^###\s+(?:事实：|Fact:\s*)(.+?)\s*$")
@@ -167,17 +175,35 @@ def ensure_dir(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
 
 
+# 命令内先生成文件集合。读者（含链接校验）可见同一份待写入视图。
+_pending = contextvars.ContextVar("pending_memory", default=None)
+
+
 def read_text(path: Path) -> str:
-    return path.read_text(encoding="utf-8") if path.exists() else ""
+    tx = _pending.get()
+    if tx is not None:
+        return tx.get(path)
+    return path.read_text(encoding="utf-8") if path.is_file() else ""
+
+
+def live_file(path: Path) -> bool:
+    tx = _pending.get()
+    if tx is not None and path in tx.new:
+        return tx.new[path] is not None
+    return path.exists()
 
 
 def write_text(path: Path, content: str) -> None:
-    ensure_dir(path.parent)
-    path.write_text(content, encoding="utf-8")
+    tx = _pending.get()
+    if tx is not None:
+        tx.put(path, content)
+    else:
+        ensure_dir(path.parent)
+        path.write_text(content, encoding="utf-8")
 
 
 def write_if_missing(path: Path, content: str) -> bool:
-    if path.exists():
+    if live_file(path):
         return False
     write_text(path, content)
     return True
@@ -187,11 +213,7 @@ def append_once(path: Path, marker: str, content: str) -> bool:
     existing = read_text(path)
     if marker in existing:
         return False
-    ensure_dir(path.parent)
-    with path.open("a", encoding="utf-8") as handle:
-        if existing and not existing.endswith("\n"):
-            handle.write("\n")
-        handle.write(content)
+    write_text(path, existing + ("\n" if existing and not existing.endswith("\n") else "") + content)
     return True
 
 
@@ -258,7 +280,7 @@ def dump_config(config: ProjectConfig) -> str:
             f'language: "{config.language}"',
             f'store_conversation: "{config.store_conversation}"',
             f'plan_capture_policy: "{config.plan_capture_policy}"',
-            'trigger_policy: "after-real-development-only"',
+            'trigger_policy: "after-real-delivery-only"',
             f'enabled: "{"true" if config.enabled else "false"}"',
             f'agents: "{",".join(config.agents)}"',
             f'hook_mode: "{config.hook_mode}"',
@@ -273,7 +295,21 @@ def save_config(project: Path, config: ProjectConfig) -> None:
     write_text(project / ".fengchao" / "config.yaml", dump_config(config))
 
 
+def resolved_subdir(project, name):
+    rel = Path(name)
+    path = project / rel
+    if (not rel.parts or rel.is_absolute() or ".." in rel.parts or rel.parts[0] in (".git", ".fengchao")
+            or any(c in name for c in "\n\r\"") or path.is_symlink() or not contained(path, project)
+            or path.resolve() == project.resolve()):
+        raise MemoryProblem("invalid_memory_input", f"记忆目录须在项目内 {name}")
+    return path
+
+
 def resolve_layout(project: Path, config: ProjectConfig) -> Layout:
+    root = resolved_subdir(project, config.memory_root) if config.memory_root else project
+    for directory in (config.context_dir, config.task_dir, config.changelog_dir, config.plan_dir,
+                      config.conversation_dir, config.fengwang_dir):
+        resolved_subdir(root, directory)
     if config.memory_root:
         root = project / config.memory_root
         return Layout(
@@ -378,12 +414,190 @@ def emit_envelope(
 # ---------------------------------------------------------------------------
 
 
+class MemoryProblem(Exception):
+    def __init__(self, code: str, message: str, target: str = ""):
+        super().__init__(message)
+        self.diag = Diagnostic("error", code, message, target)
+
+
+def digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def atomic_bytes(path: Path, data: bytes) -> None:
+    """同目录替换，保留原权限。"""
+    ensure_dir(path.parent)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+        scratch = Path(tmp.name)
+        try:
+            tmp.write(data)
+            tmp.flush()
+            if path.is_file():
+                os.chmod(scratch, stat.S_IMODE(path.stat().st_mode))
+        except BaseException:
+            tmp.close()
+            scratch.unlink(missing_ok=True)
+            raise
+    try:
+        os.replace(scratch, path)
+    finally:
+        scratch.unlink(missing_ok=True)
+
+
+def contained(path: Path, directory: Path) -> bool:
+    try:
+        path.resolve().relative_to(directory.resolve())
+        return True
+    except (ValueError, RuntimeError, OSError):
+        return False
+
+
+def durable_state(project: Path) -> Path:
+    return project / ".fengchao/tmp"
+
+
+def file_bytes(path: Path):
+    return path.read_bytes() if path.exists() else None
+
+
+def file_id(data):
+    return digest(data) if data is not None else None
+
+
+class MemoryEdit:
+    """先验证，落盘前再比较原文。中断时保留可恢复清单，不替换人工并发编辑。"""
+
+    def __init__(self, layout: Layout):
+        self.layout = layout
+        self.tmp = durable_state(layout.project)
+        self.old = {}
+        self.new = {}
+        self.dependencies = {}
+        self.after = []
+
+    def guard(self, path: Path):
+        if (path.is_symlink() or not contained(path, self.layout.project)
+                or not any(contained(path, root) for root in self.layout.memory_dirs())
+                or path.suffix != ".md" or contained(path, self.layout.project / ".git")
+                or contained(path, self.layout.project / ".fengchao")):
+            raise MemoryProblem("write_conflict", f"非项目记忆文件，拒绝写入 {path}")
+
+    def get(self, path: Path) -> str:
+        if path in self.new:
+            data = self.new[path]
+        else:
+            data = file_bytes(path)
+            self.dependencies.setdefault(path, file_id(data))
+        return data.decode("utf-8") if data is not None else ""
+
+    def put(self, path: Path, text):
+        self.guard(path)
+        if path not in self.old:
+            data = file_bytes(path)
+            if self.dependencies.get(path, file_id(data)) != file_id(data):
+                raise MemoryProblem("write_conflict", f"文件在读取后发生变动 {path}")
+            self.dependencies.setdefault(path, file_id(data))
+            self.old[path] = data
+        data = text.encode("utf-8") if text is not None else None
+        if data != self.old[path]:
+            self.new[path] = data
+        else:
+            self.new.pop(path, None)
+
+    def manifest(self):
+        return [{"path": path.relative_to(self.layout.project).as_posix(),
+                 "before": file_id(self.old[path]), "after": file_id(data)}
+                for path, data in self.new.items()]
+
+    def restore(self, journal: Path, apply: bool, interrupted=False, touched=None):
+        if not contained(journal, self.tmp) or journal.is_symlink():
+            raise MemoryProblem("write_conflict", "备份目录无效")
+        rows = json.loads((journal / "manifest.json").read_bytes())
+        planned = []
+        for idx, row in enumerate(rows):
+            path = self.layout.project / row["path"]
+            if touched is not None and path not in touched:
+                continue
+            self.guard(path)
+            restoring = file_id(file_bytes(path))
+            if interrupted and restoring == row["before"]:
+                continue
+            if restoring != row["after"]:
+                raise MemoryProblem("write_conflict", f"保留备份后的编辑 {path}")
+            data = (journal / str(idx)).read_bytes() if row["before"] is not None else None
+            if file_id(data) != row["before"]:
+                raise MemoryProblem("write_conflict", f"备份校验失败 {path}")
+            planned.append((path, data, restoring))
+        if apply and not interrupted:
+            # 主动回退本身也可能中断，用同一份事务纪律保护。
+            for path, data, expected in planned:
+                self.dependencies[path] = expected
+                self.put(path, data.decode() if data is not None else None)
+            self.commit()
+        elif apply:
+            for path, data, expected in reversed(planned):
+                if expected != file_id(file_bytes(path)):
+                    raise MemoryProblem("write_conflict", f"恢复时检测到新编辑 {path}")
+                if data is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    atomic_bytes(path, data)
+        return [str(path.relative_to(self.layout.project)) for path, _, _ in planned]
+
+    def commit(self, backup=False):
+        if not self.new:
+            return ""
+        if not contained(self.tmp, self.layout.project) or self.tmp.is_symlink():
+            raise MemoryProblem("write_conflict", "临时目录越界")
+        ensure_dir(self.tmp)
+        journal = self.tmp / "pending"
+        try:
+            journal.mkdir(mode=0o700)
+        except FileExistsError:
+            raise MemoryProblem("recovery_required", "存在未完成的写入，请先运行 compact --recover 预览")
+        started = False
+        touched = set()
+        try:
+            (journal / "owner").write_text(str(os.getpid()), encoding="ascii")
+            for path, fingerprint in self.dependencies.items():
+                if file_id(file_bytes(path)) != fingerprint:
+                    raise MemoryProblem("write_conflict", f"文件在校验后发生变动 {path}")
+            for idx, path in enumerate(self.new):
+                if self.old[path] is not None:
+                    (journal / str(idx)).write_bytes(self.old[path])
+            manifest = json.dumps(self.manifest(), ensure_ascii=False, indent=2)
+            atomic_bytes(journal / "manifest.json", manifest.encode())
+            started = True
+            for path, data in self.new.items():
+                self.guard(path)
+                if file_bytes(path) != self.old[path]:
+                    raise MemoryProblem("write_conflict", f"保留并发编辑 {path}")
+                touched.add(path)
+                if data is None:
+                    path.unlink()
+                else:
+                    atomic_bytes(path, data)
+                if file_bytes(path) != data:
+                    raise MemoryProblem("write_conflict", f"写入校验失败 {path}")
+            if backup:
+                name = "backup-" + uuid.uuid4().hex[:12]
+                journal.rename(self.tmp / name)
+                return name
+        except BaseException:
+            if started:
+                self.restore(journal, True, interrupted=True, touched=touched)
+            shutil.rmtree(journal)
+            raise
+        shutil.rmtree(journal)
+        return ""
+
+
 def context_index_template(config: ProjectConfig, date: "str | None" = None) -> str:
     date = date or today()
     if is_en(config):
         return f"""# {config.project_name} Progressive Context Entry
 
-> First entry point for AI sessions to understand project business context. Plain discussion, Plan mode, and read-only analysis never update this system; maintain it only after real development delivery.
+> Current rules come from deliveries. Register confirmed facts separately. Keep proposals and unverified clues in reference records.
 > Last updated: {date}
 
 ## Project Positioning
@@ -392,7 +606,7 @@ To fill in: describe the business, users, and core flows this project serves in 
 
 ## Reading Path
 
-1. A fresh session first reads `../FENGWANG.md` and `../memory-map.md` to route to the smallest necessary context.
+1. Begin with `../FENGWANG.md`. Expand only likely matches and their sources.
 2. Read this file to build the global business map.
 3. Read `domains/domain-*.md` for the domain the request belongs to.
 4. Read `impact-matrix.md` for cross-module impact.
@@ -410,13 +624,13 @@ To fill in: describe main business flows with Mermaid or a short list.
 
 ## Maintenance Rules
 
-- Real development completion must produce an immutable task record and changelog entry.
+- Record each delivery in the changelog. Rule changes also require an immutable task record.
 - Only stable, landed business facts may merge into `business-context/`.
-- Every current business fact must trace back to a task record or changelog entry.
+- Link rules to tasks and confirmed facts to conversations.
 """
     return f"""# {config.project_name} 渐进式上下文入口
 
-> 本文件是 AI 理解项目业务上下文的第一入口。普通讨论、Plan 模式、只读分析不会更新本体系；只有实际开发交付后才维护。
+> 现行规则来自实际交付。用户确认的事实单独登记。提案和未验证的线索留在参考记录。
 > 最后更新：{date}
 
 ## 项目定位
@@ -425,7 +639,7 @@ To fill in: describe main business flows with Mermaid or a short list.
 
 ## 阅读路径
 
-1. 新会话先读取 `../FENGWANG.md` 和 `../memory-map.md`，按需求路由到最小必要上下文。
+1. 新会话先读 `../FENGWANG.md`，只展开相关主题与来源。
 2. 再读本文件，建立项目全局业务地图。
 3. 按需求所属领域读取 `domains/domain-*.md`。
 4. 涉及跨模块影响时读取 `impact-matrix.md`。
@@ -443,13 +657,13 @@ To fill in: describe main business flows with Mermaid or a short list.
 
 ## 变更维护规则
 
-- 实际开发完成后必须生成不可变任务记录和 changelog。
+- 交付后写 changelog。有业务规则变化时另写不可变任务记录。
 - 只有稳定、已落地的业务事实才能合并进 `business-context/`。
-- 每条当前业务认知都应能追溯到任务记录或 changelog。
+- 每条规则追溯任务来源，每条确认事实追溯对话来源。
 """
 
 
-EMPTY_RULES_PLACEHOLDER_ZH = "（暂无现行规则条目。真实开发交付且业务规则变化后，由 `maintain --business-change` 按附录 B 格式写入。）"
+EMPTY_RULES_PLACEHOLDER_ZH = "（暂无现行规则条目。真实交付且业务规则变化后，由 `maintain --business-change` 登记。）"
 EMPTY_RULES_PLACEHOLDER_EN = "(No active rule entries yet. `maintain --business-change` writes structured entries here after real delivery.)"
 EMPTY_RETIRED_PLACEHOLDER_ZH = "（暂无）"
 EMPTY_RETIRED_PLACEHOLDER_EN = "(None)"
@@ -570,11 +784,31 @@ def impact_matrix_template(config: ProjectConfig) -> str:
 """
     return """# 变更影响矩阵
 
-> 格式：如果改 X，需要检查 Y。实际开发任务完成后按稳定事实增量维护。
+> 格式：如果改 X，需要检查 Y。实际交付后按稳定事实增量维护。
 
 | 如果变更 | 需要检查 |
 |----------|----------|
 | 待补充 | 待补充 |
+"""
+
+
+def coverage_template(config):
+    if is_en(config):
+        return """# Business coverage
+
+> List only project-approved workflows. Use ? for unknowns. Use a source link and one of verified, pending, conflict.
+> “Verified” concerns this row only. An empty list cannot establish completeness.
+
+| Workflow | Roles | Conditions | Exceptions | Action | Result | Source | Status |
+|---|---|---|---|---|---|---|---|
+"""
+    return """# 业务覆盖清单
+
+> 由项目确认需要覆盖的流程。未知填 ?，无例外写明已核实。依据给出可打开的相对链接。
+> 状态可填 verified、pending 或 conflict。仅统计已声明范围，空表表示范围未知。
+
+| 流程 | 角色 | 条件 | 例外 | 动作 | 结果 | 依据 | 状态 |
+|---|---|---|---|---|---|---|---|
 """
 
 
@@ -613,7 +847,7 @@ def task_index_template(config: ProjectConfig, date: "str | None" = None) -> str
 """
     return f"""# 任务记录索引
 
-> 不可变任务记录的渐进式入口。记录实际开发交付后的业务意图、最终方案和实现证据。
+> 不可变任务记录的渐进式入口。记录实际交付后的业务意图、最终方案和依据。
 > 最后更新：{date}
 
 ## 最近任务
@@ -710,64 +944,27 @@ def conversation_index_template(config: ProjectConfig, date: "str | None" = None
 
 def fengwang_template(config: ProjectConfig, date: "str | None" = None) -> str:
     date = date or today()
+    ctx = config.context_dir
     if is_en(config):
-        return f"""# FengWang Routing Entry
+        return f"""# FengWang Routing Entry · {config.project_name}
 
-> Unified entry for a fresh AI session to understand {config.project_name}. Read this first, then route via `memory-map.md` to the smallest necessary context.
-> Last updated: {date}
+> Project memory entry · {date}
 
-## Memory Layers
-
-| Type | Directory | Semantics |
-|------|-----------|-----------|
-| Current truth | `{config.context_dir}/` | Current stable business truth |
-| Landed tasks | `{config.task_dir}/` | Business intent, final approach, and evidence of delivered tasks |
-| Change history | `{config.changelog_dir}/` | Landed code/config/database change history |
-| Plans | `{config.plan_dir}/` | Plan-stage output, not landed fact |
-| Conversation memory | `{config.conversation_dir}/` | User-explained background, preferences, terms, boundaries |
-
-## New Request Flow
-
-1. Read this file and `memory-map.md`.
-2. Locate related records by business words, APIs, pages, tables, states, or permissions in the request.
-3. Read the top 3 routed results first; read current truth before historical references.
-4. On conflict: `business-context` is current truth; `task-records/changelog` is landed evidence; `plan-records/conversation-records` is historical reference.
-5. Never read everything; prefer the 8-12 files FengWang routes to, within the output budget.
-
-## Maintenance Rules
-
-- After a final plan: maintain `{config.plan_dir}/` and `memory-map.md` only.
-- After durable user business explanations: maintain `{config.conversation_dir}/` and `memory-map.md` only.
-- After real development delivery: maintain `{config.task_dir}/`, `{config.changelog_dir}/`, update `{config.context_dir}/` for stable facts, and `memory-map.md`.
+1. Run `fengwang --query "topic"` with the project CLI. For evidence use `--intent history` or `--as-of YYYY-MM-DD`. Before a change use `--intent change`. Open up to three relevant sources first.
+2. With files only, follow [{ctx}]({ctx}/CONTEXT-INDEX.md) → domain → topic and scope → source. Use `memory-map.md` for additional history. See `coverage.md` in the context folder for declared workflows.
+3. Current rules and confirmed facts live in `{ctx}/`. Look up deliveries in `{config.task_dir}/` and `{config.changelog_dir}/`. Read `{config.plan_dir}/` for proposals and `{config.conversation_dir}/` for decisions and rejected approaches. State any missing evidence.
+4. Read `hotspot` for shared topics and outstanding work. Ask which task to resume if several are pending. Heat affects ordering only. Read-only requests never update heat.
+5. Record confirmed changes and actual deliveries with the relevant CLI command. Preserve evidence, exceptions and superseded versions. Run `check` after writing.
 """
-    return f"""# FengWang 蜂王入口
+    return f"""# 蜂王 · {config.project_name}
 
-> 本文件是新 AI 会话理解 {config.project_name} 的统一入口。先读本文件，再按 `memory-map.md` 路由到最小必要上下文。
-> 最后更新：{date}
+> 项目记忆入口 · {date}
 
-## 记忆分层
-
-| 类型 | 目录 | 语义 |
-|------|------|------|
-| 当前事实 | `{config.context_dir}/` | 当前稳定业务真相 |
-| 已落地任务 | `{config.task_dir}/` | 已交付开发任务的业务意图、最终方案和证据 |
-| 变更历史 | `{config.changelog_dir}/` | 已落地代码、配置、数据库等变更历史 |
-| 计划方案 | `{config.plan_dir}/` | Plan 模式或方案阶段产物，不代表已落地事实 |
-| 对话记忆 | `{config.conversation_dir}/` | 用户解释过的业务背景、偏好、术语和边界 |
-
-## 新需求处理流程
-
-1. 读取本文件和 `memory-map.md`。
-2. 根据用户需求中的业务词、接口、页面、数据表、状态或权限线索定位相关记录。
-3. 路由结果先读前 3 条；优先读取当前事实，再读取相关对话、计划、任务和 changelog。
-4. 如果记录冲突，以 `business-context` 为当前事实；`task-records/changelog` 为落地证据；`plan-records/conversation-records` 为历史参考。
-5. 不全量读取所有记录，优先读取 FengWang 路由出的 8-12 个文件（输出有字节预算）。
-
-## 维护规则
-
-- Plan 产出后维护 `{config.plan_dir}/` 和 `memory-map.md`，不写 changelog，不写业务真相。
-- 有长期价值的用户业务解释维护 `{config.conversation_dir}/` 和 `memory-map.md`。
-- 真实开发完成后维护 `{config.task_dir}/`、`{config.changelog_dir}/`，必要时更新 `{config.context_dir}/` 和 `memory-map.md`。
+1. 用项目 CLI 执行 `fengwang --query "主题"`。追溯用 `--intent history` 或 `--as-of YYYY-MM-DD`，改动前用 `--intent change`。先看最相关的 1–3 条和来源。
+2. 只能读文件时，从[业务地图]({ctx}/CONTEXT-INDEX.md)进入领域、主题、适用范围和证据。按需查 `memory-map.md` 的历史索引。已声明的流程见业务目录下的 `coverage.md`。
+3. 现行规则和已确认事实见 `{ctx}/`，交付证据见 `{config.task_dir}/` 和 `{config.changelog_dir}/`。`{config.plan_dir}/` 保存方案，`{config.conversation_dir}/` 保存解释与否决。缺少证据请明说。
+4. 用 `hotspot` 查看项目共享主题和下一步。多项待办请先确认继续哪项。热度只辅助排序。只读请求不升温。
+5. 按实际事件登记确认、变更与交付。保留依据、例外和旧版本。写入后运行 `check`。
 """
 
 
@@ -810,59 +1007,69 @@ def memory_map_template(config: ProjectConfig, date: "str | None" = None) -> str
 
 
 def host_snippet(config: ProjectConfig) -> str:
-    """写入 CLAUDE.md / AGENTS.md 的 marker 块内容，必须保持简短（≤15 行）。"""
     entry = fengwang_entry_rel(config)
-    mmap = memory_map_rel(config)
     if is_en(config):
-        return f"""## FengChaoSkills Business Memory
+        return f"""## FengChao Business Memory
 
-- New session: read `{entry}` first and route the smallest context via `{mmap}`.
-- Trigger boundary: maintain memory only after real development delivery; discussion, Plan mode, and read-only analysis never write task-records/changelog.
-- After delivery run `python3 {CLI_RELATIVE} maintain ...`; full rules live in `{SKILL_INSTALL_DIR}/SKILL.md` — read and follow it."""
-    return f"""## FengChaoSkills 业务记忆
+- Follow `{SKILL_INSTALL_DIR}/SKILL.md`. Read `{entry}` and use `python3 {CLI_RELATIVE} fengwang --query "topic"`. Open up to three relevant sources first.
+- Check `--intent change` before edits. Read-only queries never write memory. Keep proposals, confirmations and deliveries distinct.
+- After a real delivery run `maintain` with evidence, validation and changed files, then `check`."""
+    return f"""## 蜂巢业务记忆
 
-- 新会话先读 `{entry}`，按 `{mmap}` 路由最小必要上下文。
-- 触发边界：仅真实开发交付后维护记忆；讨论、Plan 模式、只读分析不写 task-records/changelog。
-- 交付后执行 `python3 {CLI_RELATIVE} maintain ...`；完整规则见 `{SKILL_INSTALL_DIR}/SKILL.md`，读取并遵循。"""
+- 遵循 `{SKILL_INSTALL_DIR}/SKILL.md`。先读 `{entry}`，用 `python3 {CLI_RELATIVE} fengwang --query "主题"` 检索，按需读前 3 条来源。
+- 修改前用 `--intent change` 查影响与否决。只读查询不写记忆。分开记录计划、已确认事实和实际交付。
+- 交付后用 `maintain` 登记证据、验证结果与变更文件，再运行 `check`。"""
 
 
 def marker_block(inner: str) -> str:
     return f"{MARKER_START}\n{inner.strip()}\n{MARKER_END}\n"
 
 
+JOIN_MARKER = "<!-- FENGCHAO:added-newline -->"
+
+
+def marker_span(existing):
+    start, end = existing.count(MARKER_START), existing.count(MARKER_END)
+    if not start and not end:
+        return None
+    if start != 1 or end != 1 or existing.index(MARKER_START) > existing.index(MARKER_END):
+        raise MemoryProblem("unsafe_managed_block", "宿主指令标记不完整，保留原文")
+    a = existing.index(MARKER_START)
+    b = existing.index(MARKER_END) + len(MARKER_END)
+    return a, b + int(existing[b:b+1] == "\n")
+
+
 def inject_marker_block(path: Path, inner: str) -> bool:
-    """向宿主文件注入/更新 marker 块；用户原内容一字不动（A3）。"""
+    """保持宿主原字节（包括 CRLF、末尾空行和无换行结尾）。"""
+    existing = (file_bytes(path) or b"").decode()
+    span = marker_span(existing)
     block = marker_block(inner)
-    existing = read_text(path)
-    if MARKER_START in existing and MARKER_END in existing:
-        pattern = re.compile(re.escape(MARKER_START) + r".*?" + re.escape(MARKER_END) + r"\n?", re.DOTALL)
-        updated = pattern.sub(block, existing, count=1)
-        if updated == existing:
-            return False
-        write_text(path, updated)
-        return True
-    if existing:
-        write_text(path, existing.rstrip("\n") + "\n\n" + block)
+    if span:
+        a, b = span
+        updated = existing[:a]+block+existing[b:]
     else:
-        write_text(path, block)
+        join = "\n"+JOIN_MARKER+"\n" if existing and not existing.endswith("\n") else ""
+        updated = existing + join + block
+    if updated == existing:
+        return False
+    atomic_bytes(path, updated.encode())
     return True
 
 
 def remove_marker_block(path: Path) -> bool:
-    """摘除 marker 块；文件仅剩空白时删除文件（卸载对称性，红线 6）。"""
-    existing = read_text(path)
-    if MARKER_START not in existing:
+    existing = (file_bytes(path) or b"").decode()
+    span = marker_span(existing)
+    if not span:
         return False
-    marker_block_pattern = re.compile(
-        r"\n*" + re.escape(MARKER_START) + r".*?" + re.escape(MARKER_END) + r"\n?", re.DOTALL
-    )
-    updated = marker_block_pattern.sub("", existing, count=1)
-    if updated.strip() == "":
+    a, b = span
+    join = "\n"+JOIN_MARKER+"\n"
+    if existing[:a].endswith(join):
+        a -= len(join)
+    updated = existing[:a]+existing[b:]
+    if updated:
+        atomic_bytes(path, updated.encode())
+    else:
         path.unlink()
-        return True
-    if not updated.endswith("\n"):
-        updated += "\n"
-    write_text(path, updated)
     return True
 
 
@@ -884,7 +1091,7 @@ def thin_skill_entry(config: ProjectConfig) -> str:
         )
     return f"""---
 name: fengchao-business-memory
-description: Route project business memory and maintain it after real development delivery. Read {SKILL_INSTALL_DIR}/SKILL.md and follow it.
+description: Retrieve current rules, history, shared topics and change impacts. Record decisions and deliveries. Read {SKILL_INSTALL_DIR}/SKILL.md and follow it.
 ---
 
 # FengChao Business Memory (thin entry)
@@ -893,35 +1100,13 @@ description: Route project business memory and maintain it after real developmen
 
 
 def cursor_rule(config: ProjectConfig) -> str:
-    entry = fengwang_entry_rel(config)
-    if is_en(config):
-        return f"""---
-description: FengChao business memory trigger rules (thin entry). Maintain memory only after real development delivery.
-globs:
-alwaysApply: true
----
-
-# FengChaoSkills
-
-New session: read `{entry}` first and route the smallest necessary context via `{memory_map_rel(config)}`.
-
-Trigger boundary: only real development delivery maintains memory; discussion, Plan mode, and read-only analysis never write task-records/changelog.
-
-Full rules: read `{SKILL_INSTALL_DIR}/SKILL.md` and follow it. Engine command: `python3 {CLI_RELATIVE}`.
-"""
     return f"""---
-description: 实际开发交付后维护 FengChao 业务记忆；讨论、Plan、只读分析不触发（薄入口）。
+description: FengChao project memory, decisions, risks and delivery evidence
 globs:
 alwaysApply: true
 ---
 
-# FengChaoSkills
-
-新会话先读 `{entry}`，按 `{memory_map_rel(config)}` 路由到最小必要上下文。
-
-触发边界：仅真实开发交付后维护记忆；讨论、Plan 模式、只读分析不写 task-records/changelog。
-
-完整规则读取 `{SKILL_INSTALL_DIR}/SKILL.md` 并遵循。引擎命令：`python3 {CLI_RELATIVE}`。
+{host_snippet(config)}
 """
 
 
@@ -931,7 +1116,7 @@ def command_file_content(config: ProjectConfig, agent: str, verb: str) -> str:
     bodies_zh = {
         "route": (
             f"运行 `python3 {CLI_RELATIVE} fengwang --query \"$ARGUMENTS\"`。\n"
-            "读取返回的前 3 条记录文件，向用户汇报相关业务记忆要点与出处。\n"
+            "追溯加 --intent history，修改前加 --intent change。按需读前 3 条，说明有效状态和出处。\n"
             f"遵循 `{SKILL_INSTALL_DIR}/SKILL.md`。\n"
         ),
         "remember": (
@@ -940,13 +1125,13 @@ def command_file_content(config: ProjectConfig, agent: str, verb: str) -> str:
             f"只保存萃取摘要，不保存完整对话；遵循 `{SKILL_INSTALL_DIR}/SKILL.md`。\n"
         ),
         "status": (
-            f"运行 `python3 {CLI_RELATIVE} status`，向用户解读输出：启用状态、各层记录数、最近记录、健康度。\n"
+            f"运行 `python3 {CLI_RELATIVE} status`，分别说明结构、质量、覆盖范围、项目热点和下一步。\n"
         ),
     }
     bodies_en = {
         "route": (
             f"Run `python3 {CLI_RELATIVE} fengwang --query \"$ARGUMENTS\"`.\n"
-            "Read the top 3 returned record files and report the relevant business memory with sources.\n"
+            "Use --intent history for reasons and --intent change before edits. Read up to three sources and report their status.\n"
             f"Follow `{SKILL_INSTALL_DIR}/SKILL.md`.\n"
         ),
         "remember": (
@@ -955,7 +1140,7 @@ def command_file_content(config: ProjectConfig, agent: str, verb: str) -> str:
             f"Store extracted summary only; follow `{SKILL_INSTALL_DIR}/SKILL.md`.\n"
         ),
         "status": (
-            f"Run `python3 {CLI_RELATIVE} status` and interpret the output for the user: enabled state, record counts, latest record, health.\n"
+            f"Run `python3 {CLI_RELATIVE} status` and explain structure, quality, coverage, shared topics and next steps.\n"
         ),
     }
     descriptions = {
@@ -975,7 +1160,7 @@ description: {descriptions[verb]}
 {body}"""
 
 
-def opencode_config(config: ProjectConfig) -> str:
+def opencode_config(config: ProjectConfig, legacy=False) -> str:
     entry = fengwang_entry_rel(config)
     mmap = memory_map_rel(config)
     context_glob = (
@@ -986,7 +1171,7 @@ def opencode_config(config: ProjectConfig) -> str:
     return json.dumps(
         {
             "$schema": "https://opencode.ai/config.json",
-            "instructions": ["AGENTS.md", entry, mmap, context_glob],
+            "instructions": ["AGENTS.md", entry, mmap, context_glob] if legacy else ["AGENTS.md", entry],
         },
         ensure_ascii=False,
         indent=2,
@@ -1034,13 +1219,16 @@ def agent_artifact_files(config: ProjectConfig, agent: str) -> "dict[str, str]":
     return files
 
 
-def all_agent_artifact_paths() -> "list[str]":
-    """全部 agent 可能写入的薄文件路径（用于 disable/uninstall 的彻底摘除）。"""
-    paths = list(THIN_SKILL_PATHS.values()) + [CURSOR_RULE_PATH]
-    for agent, pattern in AGENT_COMMAND_PATHS.items():
-        for verb in COMMAND_VERBS:
-            paths.append(pattern.format(verb=verb))
-    return paths
+def selected_artifacts(config):
+    """只操作本项目启用过的宿主入口，保留其余工具的自有文件。"""
+    return {path for agent in config.agents for path in agent_artifact_files(config, agent)}
+
+
+def valid_hook_entries(entries):
+    return isinstance(entries, list) and all(
+        isinstance(entry, dict) and isinstance(entry.get("hooks", []), list)
+        and all(isinstance(hook, dict) for hook in entry.get("hooks", [])) for entry in entries
+    )
 
 
 def filter_fengchao_hooks(
@@ -1057,7 +1245,8 @@ def filter_fengchao_hooks(
         entry_hooks = []
         for hook in entry.get("hooks", []):
             command = str(hook.get("command", ""))
-            ours = any(prefix in command for prefix in ALL_HOOK_COMMAND_PREFIXES)
+            ours = command in {prefix + sub for prefix in ALL_HOOK_COMMAND_PREFIXES
+                               for sub in ("session-start", "stop-gate")}
             if ours and command != keep_command:
                 changed = True
                 continue
@@ -1084,7 +1273,13 @@ def register_claude_hooks(project: Path) -> bool:
     except json.JSONDecodeError:
         print(f"warning: {settings_path} 不是合法 JSON，跳过 hook 注册", file=sys.stderr)
         return False
+    if not isinstance(data, dict) or not isinstance(data.get("hooks", {}), dict):
+        print("warning: 保留非标准 hooks 配置", file=sys.stderr)
+        return False
     hooks = data.setdefault("hooks", {})
+    if not all(valid_hook_entries(hooks.get(event, [])) for event in ("SessionStart", "Stop")):
+        print("warning: 保留非标准 hooks 配置", file=sys.stderr)
+        return False
     changed = False
     for event, sub in (("SessionStart", "session-start"), ("Stop", "stop-gate")):
         command = HOOK_COMMAND_PREFIX + sub
@@ -1114,14 +1309,18 @@ def remove_claude_hooks(project: Path) -> bool:
         data = json.loads(raw)
     except json.JSONDecodeError:
         return False
-    hooks = data.get("hooks")
+    hooks = data.get("hooks") if isinstance(data, dict) else None
     if not isinstance(hooks, dict):
         return False
     changed = False
-    for event in list(hooks.keys()):
+    for event in ("SessionStart", "Stop"):
         entries = hooks.get(event) or []
+        if not valid_hook_entries(entries):
+            continue
         kept_entries, event_changed = filter_fengchao_hooks(entries)
         changed = changed or event_changed
+        if not event_changed:
+            continue
         if kept_entries:
             hooks[event] = kept_entries
         else:
@@ -1137,6 +1336,55 @@ def remove_claude_hooks(project: Path) -> bool:
     return True
 
 
+# v0.3 薄入口无标记。仅在去除可配置路径后逐字节匹配已发布模板时替换。
+LEGACY_ADAPTER_DIGESTS = {
+    "0df28a1aae05a705d04dfa618ebf266dfcd0758d6f937af2d046f6554bac64aa",
+    "0ea0567c84ca66a8dfc9d79d8465f82c75533cfbd94c71564aa65d185d961f56",
+    "1a92eebaea51e577d6cb93a1b48f3ae83387bb40e0a38115e0ca0b82dda14ffc",
+    "42743f0e7e2710053c24be2400c7462e5d589aede5602b83fba9311016326a8e",
+    "506b132b5efa87e242772ff24c118078efb0c12f68b34fe4e074183442d937af",
+    "54082ea051c9c1a8c86dd75aed71a8a0178e1d37b7966c09765a6c65b104309c",
+    "5efc507975045410c593b71540a8878517a8f1b10dc1c9a61134ca798d26a010",
+    "626ce9cc5ef5b206830dee82199f1b34b286eacdab1634cedecbecd79ffdfad4",
+    "74efb1b1bbc9f311f878ef5a375050e4c35eade40ba0c224c71d245cba13a208",
+    "7a25527ad5c0dd7aefd3d4a0464ea521e0c8ebf105616b224824c6261a432fa9",
+    "874708a890157b04f7894f576d6e7e66aa5af1af6e004762b07a43fc2bb20ad5",
+    "87bfe13e9a5cdb98183e81645a2ac6dc32fe8549bf42f9f12d02513b66bd5367",
+    "a9b95d0048e5eb1bdb05df1d9149f3f862f8ee20d8069ba7e65b5a88aa98a86c",
+    "be35ac75f1e5ad74805ddd2a8ff83acf5ef2c9ac4018dc3e015a97c8d8026f59",
+    "c02420d90dea5cefec1175a0b2bafa8e1695d74935c8c367b8340f0944f61055",
+    "f686d1ae3852f94ff92778f8974e4c133488ef0dd0f262afcc42a31bd2d26446",
+}
+
+
+def owned_adapter(config, rel, content):
+    if any(agent_artifact_files(config, agent).get(rel) == content for agent in AGENT_CHOICES):
+        return True
+    normalized = content.replace(fengwang_entry_rel(config), "<ENTRY>").replace(memory_map_rel(config), "<MAP>")
+    return digest(normalized.encode()) in LEGACY_ADAPTER_DIGESTS
+
+
+def validate_host_paths(project, config=None, *, install=False):
+    targets = {".fengchao", ".fengchao/config.yaml", ".fengchao/.gitignore"}
+    hosts = set()
+    if install:
+        targets.add(SKILL_INSTALL_DIR)
+    if config:
+        targets.update(selected_artifacts(config))
+        hosts = {MARKER_HOSTS[a] for a in config.agents if a in MARKER_HOSTS}
+        targets.update(hosts)
+        if "claude" in config.agents and config.with_hooks:
+            targets.add(".claude/settings.json")
+        if "opencode" in config.agents:
+            targets.add("opencode.json")
+    for rel in sorted(targets):
+        path = project / rel
+        if path.is_symlink() or not contained(path, project):
+            raise MemoryProblem("write_conflict", f"宿主路径包含重定向，拒绝覆盖 {rel}")
+    for host in hosts:
+        marker_span(read_text(project / host))
+
+
 def install_host_injections(
     project: Path, config: ProjectConfig, *, notes: "list[str]"
 ) -> "list[str]":
@@ -1146,6 +1394,9 @@ def install_host_injections(
     for agent in config.agents:
         for rel, content in agent_artifact_files(config, agent).items():
             path = project / rel
+            if path.exists() and not owned_adapter(config, rel, read_text(path)):
+                notes.append(f"保留用户自有文件 {rel}")
+                continue
             if read_text(path) != content:
                 write_text(path, content)
                 written.append(rel)
@@ -1158,7 +1409,7 @@ def install_host_injections(
     if "opencode" in config.agents:
         opencode_path = project / "opencode.json"
         content = opencode_config(config)
-        if not opencode_path.exists():
+        if not opencode_path.exists() or read_text(opencode_path) == opencode_config(config, legacy=True):
             write_text(opencode_path, content)
             written.append("opencode.json")
         elif read_text(opencode_path) != content:
@@ -1176,9 +1427,9 @@ def install_host_injections(
 def remove_host_injections(project: Path, config: ProjectConfig) -> "list[str]":
     """disable/uninstall 的对称摘除：装了什么就摘什么，不碰用户内容。"""
     removed: "list[str]" = []
-    for rel in all_agent_artifact_paths():
+    for rel in sorted(selected_artifacts(config)):
         path = project / rel
-        if path.exists():
+        if path.exists() and owned_adapter(config, rel, read_text(path)):
             path.unlink()
             removed.append(rel)
             # 清理因此变空的目录（只 rmdir 空目录，安全）
@@ -1189,14 +1440,15 @@ def remove_host_injections(project: Path, config: ProjectConfig) -> "list[str]":
                 except OSError:
                     break
                 parent = parent.parent
-    for host in ("CLAUDE.md", "AGENTS.md"):
+    for host in sorted({MARKER_HOSTS[a] for a in config.agents if a in MARKER_HOSTS}):
         if remove_marker_block(project / host):
             removed.append(host)
     opencode_path = project / "opencode.json"
-    if opencode_path.exists() and read_text(opencode_path) == opencode_config(config):
+    if ("opencode" in config.agents and opencode_path.exists()
+            and read_text(opencode_path) in (opencode_config(config), opencode_config(config, True))):
         opencode_path.unlink()
         removed.append("opencode.json")
-    if remove_claude_hooks(project):
+    if "claude" in config.agents and config.with_hooks and remove_claude_hooks(project):
         removed.append(".claude/settings.json")
     return removed
 
@@ -1218,14 +1470,21 @@ def install_project_skill(project: Path) -> str:
         raise FileNotFoundError(
             f"skill source not found at {source}; run from a full FengChaoSkills checkout or package"
         )
-    if target.exists():
-        shutil.rmtree(target)
-    ensure_dir(target.parent)
-    shutil.copytree(
-        source,
-        target,
-        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store", "__init__.py"),
-    )
+    if source == target.resolve():
+        return SKILL_INSTALL_DIR
+    # 同源白名单，不把研发资料、临时目录、pyc 或本地配置带进项目。
+    paths = [source/"SKILL.md", source/"LICENSE", *source.glob("references/*.md"),
+             *source.glob("agents/*.yaml"), *source.glob("scripts/*.py")]
+    for path in paths:
+        dest = target / path.relative_to(source)
+        if not path.is_file() or path.is_symlink() or not contained(dest, target) or dest.is_symlink():
+            raise MemoryProblem("write_conflict", f"Skill 资产缺失或路径异常 {path.name}")
+    for path in paths:
+        if path.name == "__init__.py":
+            continue
+        dest = target / path.relative_to(source)
+        if file_bytes(dest) != path.read_bytes():
+            atomic_bytes(dest, path.read_bytes())
     return SKILL_INSTALL_DIR
 
 
@@ -1271,6 +1530,7 @@ def memory_scaffold_files(config: ProjectConfig, layout: Layout) -> "dict[Path, 
         layout.context_dir / PROJECT_FACTS_FILE: project_facts_template(config),
         layout.context_dir / "impact-matrix.md": impact_matrix_template(config),
         layout.context_dir / "debt-registry.md": debt_registry_template(config),
+        layout.context_dir / "coverage.md": coverage_template(config),
         layout.task_dir / "TASK-INDEX.md": task_index_template(config),
         layout.changelog_dir / "CHANGELOG-INDEX.md": changelog_index_template(config),
         layout.plan_dir / "PLAN-INDEX.md": plan_index_template(config),
@@ -1282,6 +1542,8 @@ def init_project(project: Path, args: argparse.Namespace) -> int:
     agents: "tuple[str, ...]" = ()
     if not args.memory_only:
         agents = determine_agents(project, args)
+    if any(c in (args.project_name or project.name) for c in '\n\r"'):
+        raise MemoryProblem("invalid_memory_input", "项目名含有无法保存的分隔符")
     config = ProjectConfig(
         project_name=args.project_name or project.name,
         memory_root=args.memory_root,
@@ -1293,16 +1555,23 @@ def init_project(project: Path, args: argparse.Namespace) -> int:
         installed_version=__version__,
     )
     layout = resolve_layout(project, config)
+    validate_host_paths(project, config, install=not args.memory_only)
+    scaffold = memory_scaffold_files(config, layout)
+    for path in scaffold:
+        if path.is_symlink() or not contained(path, layout.memory_root):
+            raise MemoryProblem("write_conflict", f"记忆路径含有重定向 {path}")
 
     created: "list[str]" = []
     notes: "list[str]" = []
 
     save_config(project, config)
     created.append(".fengchao/config.yaml")
-    if write_if_missing(project / ".fengchao" / ".gitignore", "tmp/\n"):
+    ignore = project / ".fengchao" / ".gitignore"
+    if not any(line in ("tmp/", "/tmp/") for line in read_text(ignore).splitlines()):
+        append_once(ignore, "\n/tmp/\n", "tmp/\n")
         created.append(".fengchao/.gitignore")
 
-    for path, content in memory_scaffold_files(config, layout).items():
+    for path, content in scaffold.items():
         if write_if_missing(path, content):
             created.append(str(path.relative_to(project)))
 
@@ -1310,6 +1579,8 @@ def init_project(project: Path, args: argparse.Namespace) -> int:
         created.append(install_project_skill(project))
         created.extend(install_host_injections(project, config, notes=notes))
 
+    if config.hook_mode != "off":
+        capture_session(project, config, "workspace")
     print("FengChao initialized")
     print(f"memory root: {config.memory_root or '(legacy root)'}  language: {config.language}")
     if agents:
@@ -1350,6 +1621,8 @@ def enable_project(project: Path, args: argparse.Namespace) -> int:
     if config is None:
         return EXIT_FAILURE
     config = replace(config, enabled=True)
+    if config.agents and not (project / CLI_RELATIVE).is_file():
+        install_project_skill(project)
     notes: "list[str]" = []
     written = install_host_injections(project, config, notes=notes)
     save_config(project, config)
@@ -1366,14 +1639,8 @@ def uninstall_project(project: Path, args: argparse.Namespace) -> int:
     if config is None:
         return EXIT_FAILURE
     layout = resolve_layout(project, config)
-    removed = remove_host_injections(project, config)
-    fengchao_dir = project / ".fengchao"
-    if fengchao_dir.exists():
-        shutil.rmtree(fengchao_dir)
-        removed.append(".fengchao/")
-    print("FengChao uninstalled")
-    for path in removed:
-        print(f"removed {path}")
+    if (durable_state(project) / "pending").exists():
+        raise MemoryProblem("recovery_required", "卸载前请先核对 compact --recover 的清单")
     memory_display = config.memory_root or "（项目根下的六个记忆目录）"
     if args.purge_memory:
         # 红线 5：删除记忆数据必须显式二次确认
@@ -1385,6 +1652,15 @@ def uninstall_project(project: Path, args: argparse.Namespace) -> int:
             if answer != "yes":
                 print("已取消，记忆数据保留")
                 return EXIT_CANCELLED
+    removed = remove_host_injections(project, config)
+    fengchao_dir = project / ".fengchao"
+    if fengchao_dir.exists():
+        shutil.rmtree(fengchao_dir)
+        removed.append(".fengchao/")
+    print("FengChao uninstalled")
+    for path in removed:
+        print(f"removed {path}")
+    if args.purge_memory:
         for directory in {layout.memory_root} if not layout.is_legacy else set(layout.memory_dirs()):
             if directory.exists() and directory != project:
                 shutil.rmtree(directory)
@@ -1443,6 +1719,9 @@ def status_project(project: Path, args: argparse.Namespace) -> int:
 
     check_errors = collect_check_diagnostics(project, config, layout, require_records=False)
     health = "ok" if not any(d.severity == "error" for d in check_errors) else "fail"
+    quality, coverage = memory_quality(layout)
+    delivery = delivery_state(project, config)
+    topics = ranked_topics(layout)
 
     payload = {
         "version": __version__,
@@ -1457,6 +1736,9 @@ def status_project(project: Path, args: argparse.Namespace) -> int:
         "records": counts,
         "latest_record": latest_overall,
         "check": health,
+        "structure_errors": sum(d.severity == "error" for d in check_errors),
+        "quality": {"warnings": sum(d.severity == "warning" for d in quality), "coverage": coverage},
+        "delivery": delivery, "topics": topics,
     }
     if args.format == "json":
         return emit_envelope("status", diagnostics, fmt="json", payload=payload, warn_mode=True)
@@ -1474,6 +1756,11 @@ def status_project(project: Path, args: argparse.Namespace) -> int:
     print(f"- records: {record_summary}")
     print(f"- latest record: {latest_overall or '(none)'}")
     print(f"- check: {health}")
+    print(f"- quality warnings: {payload['quality']['warnings']}  workflows: {coverage['state']} "
+          f"({coverage['verified']}/{coverage['declared']})")
+    print(f"- delivery: {delivery['state']}  files: {delivery['files']}")
+    for t in topics:
+        print(f"- {t['domain']} / {t['topic']}  {t['heat']:.2f}  {t['next']}".rstrip())
     for diag in diagnostics:
         print(f"[{diag.severity}] {diag.code}: {diag.message}")
         if diag.fix:
@@ -1488,9 +1775,15 @@ def status_project(project: Path, args: argparse.Namespace) -> int:
 
 def next_record_path(directory: Path, title: str) -> Path:
     date = today()
-    existing = sorted(directory.glob(f"{date}_*.md"))
-    seq = len(existing) + 1
-    return directory / f"{date}_{seq:03d}_{slugify(title)}.md"
+    numbers = [int(m.group(2)) for folder in (directory, directory / "archive")
+               for p in folder.glob(f"{date}_*.md") if (m := RECORD_FILE_RE.match(p.name))]
+    seq = max(numbers, default=0) + 1
+    stem = re.sub(r"[\[\]()#`%]", "-", slugify(title)).encode()[:160].decode("utf-8", "ignore")
+    record = directory / f"{date}_{seq:03d}_{stem}.md"
+    tx = _pending.get()
+    if tx:
+        tx.dependencies[record] = None
+    return record
 
 
 def optional_list(values: "list[str] | None") -> "list[str]":
@@ -1883,11 +2176,7 @@ def append_index_row(index: Path, row: str) -> None:
     existing = read_text(index)
     if row in existing:
         return
-    ensure_dir(index.parent)
-    with index.open("a", encoding="utf-8") as handle:
-        if existing and not existing.endswith("\n"):
-            handle.write("\n")
-        handle.write(row)
+    write_text(index, existing + ("\n" if existing and not existing.endswith("\n") else "") + row)
 
 
 def update_task_index(index: Path, args: argparse.Namespace, task_path: Path) -> None:
@@ -1933,7 +2222,7 @@ def collect_keywords(*parts: str, extra: "list[str] | None" = None) -> str:
     words: "list[str]" = []
     for part in parts:
         words.extend(re.findall(r"[\w一-鿿]+", part or ""))
-    words.extend(optional_list(extra))
+    words.extend(w.replace("|", " ").replace("\n", " ") for w in optional_list(extra))
     seen: "list[str]" = []
     length = 0
     for word in words:
@@ -1959,7 +2248,7 @@ def update_memory_map(
     description: str,
 ) -> None:
     memory_map = layout.fengwang_dir / "memory-map.md"
-    if not memory_map.exists():
+    if not live_file(memory_map):
         write_text(memory_map, memory_map_template(config))
     link = f"[{record_path.name}]({os.path.relpath(record_path, memory_map.parent)})"
     row = f"| {record_type} | {status} | {domain} | {keywords} | {link} | {description} |\n"
@@ -1980,10 +2269,10 @@ def upsert_memory_map_row(
     """受管文件（project-facts.md）的 memory-map 行必须幂等：同一目标只保留一行。
 
     与 update_memory_map 的 append 语义相反——事实登记会反复写同一个文件，追加会让
-    memory-map 长出 N 行指向同一目标，污染路由。已有行则就地替换并累积触发词。
+    memory-map 长出 N 行指向同一目标，污染路由。已有行则依据现行内容完整替换触发词。
     """
     memory_map = layout.fengwang_dir / "memory-map.md"
-    if not memory_map.exists():
+    if not live_file(memory_map):
         write_text(memory_map, memory_map_template(config))
     target = os.path.relpath(record_path, memory_map.parent)
     link = f"[{record_path.name}]({target})"
@@ -1995,14 +2284,12 @@ def upsert_memory_map_row(
         if not (line.strip().startswith("|") and f"]({target})" in line):
             continue
         cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
-        if len(cells) < 6:
+        if len(cells) < 6 or cells[0] != record_type:
             continue
         if replaced:
             lines[idx] = ""  # 历史遗留的重复行一并收敛掉
             continue
-        # 累积旧触发词（新词在前），仍受 collect_keywords 的双重上限管制
-        merged = collect_keywords(keywords, cells[3])
-        lines[idx] = f"| {record_type} | {status} | {domain} | {merged} | {link} | {description} |\n"
+        lines[idx] = f"| {record_type} | {status} | {domain} | {keywords} | {link} | {description} |\n"
         replaced = True
     if replaced:
         write_text(memory_map, "".join(lines))
@@ -2090,6 +2377,15 @@ def render_rule_block(
         if history_links:
             lines.append(f"- **沿革**：{'、'.join(history_links)}")
     return lines
+
+
+def unmanaged_notes(lines):
+    """保留现行条目旁的人工补充，已知结构化字段由写入器替换。"""
+    keys = ("规则", "Rule", "场景", "Scenario", "事实", "Value", "类别", "Kind", "领域", "Domain",
+            "来源", "Source", "沿革", "History", "更新", "Updated", "生效", "Effective", "范围", "Scope",
+            "检查", "Check", "别名", "Alias", "主题", "Topic")
+    tags = tuple(f"- **{key}**" for key in keys)
+    return [line for line in lines[1:] if not line.startswith(tags)]
 
 
 def merge_domain_rule(
@@ -2190,7 +2486,7 @@ def merge_domain_rule(
         )
         while block_end > block_start and not lines[block_end - 1].strip():
             block_end -= 1
-        lines = lines[:block_start] + block + lines[block_end:]
+        lines = lines[:block_start] + block + unmanaged_notes(lines[block_start:block_end]) + lines[block_end:]
         return "\n".join(lines) + ("\n" if text.endswith("\n") or not text else ""), diagnostics
 
     # removed：从现行段移除，追加到已废除段
@@ -2199,7 +2495,13 @@ def merge_domain_rule(
         if en
         else f"- ~~{name}~~：{date} 由 {source_link} 废除"
     )
-    del lines[block_start:block_end]
+    previous = extract_links_from_lines(lines[block_start:block_end],
+                                        ("**来源**", "**Source**", "**沿革**", "**History**"))
+    if previous:
+        retired_line += (" • History " if en else " • 沿革 ") + "、".join(previous)
+    for alias in fields(lines[block_start:block_end], "别名", "Alias"):
+        retired_line += (" • Alias " if en else " • 别名 ") + alias
+    lines[block_start:block_end] = unmanaged_notes(lines[block_start:block_end])
     ret_start, ret_end = find_section(lines, RETIRED_RULES_TITLES)
     if ret_start == -1:
         # 缺已废除段则紧跟现行段之后补一个
@@ -2328,7 +2630,7 @@ def merge_project_fact(
         )
         while block_end > block_start and not lines[block_end - 1].strip():
             block_end -= 1
-        lines = lines[:block_start] + block + lines[block_end:]
+        lines = lines[:block_start] + block + unmanaged_notes(lines[block_start:block_end]) + lines[block_end:]
         action = "updated"
     else:
         block = render_fact_block(
@@ -2384,7 +2686,13 @@ def retire_project_fact(
         if en
         else f"- ~~{name}~~：{date} 由 {link} 废除"
     )
-    del lines[block_start:block_end]
+    previous = extract_links_from_lines(lines[block_start:block_end],
+                                        ("**来源**", "**Source**", "**沿革**", "**History**"))
+    if previous:
+        retired_line += (" • History " if en else " • 沿革 ") + "、".join(previous)
+    for alias in fields(lines[block_start:block_end], "别名", "Alias"):
+        retired_line += (" • Alias " if en else " • 别名 ") + alias
+    lines[block_start:block_end] = unmanaged_notes(lines[block_start:block_end])
     ret_start, ret_end = find_section(lines, RETIRED_FACTS_TITLES)
     if ret_start == -1:
         cur_start, cur_end = find_section(lines, CURRENT_FACTS_TITLES)
@@ -2409,6 +2717,405 @@ def retire_project_fact(
 # ---------------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class Entry:
+    """现行条目直接取自 Markdown。导航只作线索，不能决定有效性。"""
+
+    path: Path
+    line: int
+    domain: str
+    name: str
+    value: str
+    source: str
+    is_fact: bool = False
+    kind: str = ""
+    scope: str = ""
+    effective: str = ""
+    scenario: str = ""
+    aliases: tuple = ()
+    checks: tuple = ()
+    history: tuple = ()
+    topic: str = ""
+
+    @property
+    def key(self):
+        return ("fact" if self.is_fact else "rule:" + self.domain, self.name)
+
+    @property
+    def terms(self):
+        return " ".join((self.name, self.value, self.scope, self.scenario, self.topic, *self.aliases))
+
+
+def one_line(value: str, label="name") -> str:
+    if not value.strip() or any(c in value for c in "\r\n\0|") or "<!--" in value:
+        raise MemoryProblem("invalid_memory_input", f"{label} 需要非空单行文本，不含竖线或标记")
+    return value.strip()
+
+
+def relative(path, directory):
+    return Path(os.path.relpath(path, directory)).as_posix()
+
+
+def md_files(folder, pattern="*.md"):
+    paths = set(folder.glob(pattern))
+    tx = _pending.get()
+    if tx:
+        paths.update(p for p in tx.new if p.parent == folder and p.match(pattern))
+    return sorted(p for p in paths if live_file(p) and not p.is_symlink())
+
+
+def record_paths(folder):
+    return [p for base in (folder, folder / "archive")
+            for p in md_files(base) if RECORD_FILE_RE.match(p.name)]
+
+
+def fields(lines, zh, en):
+    return tuple(re.split("[：:]", line, maxsplit=1)[1].strip()
+                 for line in lines if line.startswith((f"- **{zh}**：", f"- **{en}**：",
+                                                        f"- **{en}**:")))
+
+
+def fld(lines, zh, en, default=""):
+    return next(iter(fields(lines, zh, en)), default)
+
+
+def field(label, value):
+    return f"- **{label}**：{value}"
+
+
+def entry_links(lines, path, layout, zh, en):
+    links = []
+    for line in fields(lines, zh, en):
+        for link in LINK_RE.findall(line):
+            target = (path.parent / link.split("#")[0]).resolve()
+            if contained(target, layout.memory_root):
+                links.append(relative(target, layout.fengwang_dir))
+    return tuple(links)
+
+
+def entries_in(layout, path, text):
+    fact = path.name == PROJECT_FACTS_FILE
+    lines = text.splitlines()
+    start, end = find_section(lines, CURRENT_FACTS_TITLES if fact else CURRENT_RULES_TITLES)
+    if start < 0:
+        return []
+    pattern = FACT_HEADING_RE if fact else RULE_HEADING_RE
+    headings = [(i, m.group(1).strip()) for i in range(start + 1, end)
+                if (m := pattern.match(lines[i]))]
+    entries = []
+    for (i, name), (j, _) in zip(headings, headings[1:] + [(end, "")]):
+        block = lines[i+1:j]
+        domain = fld(block, "领域", "Domain", "general") if fact else path.stem[7:]
+        source = entry_links(block, path, layout, "来源", "Source")
+        entries.append(Entry(
+            path, i + 1, domain, name,
+            fld(block, "事实", "Value") if fact else fld(block, "规则", "Rule"),
+            source[0] if source else "", fact, fld(block, "类别", "Kind"),
+            fld(block, "范围", "Scope"), fld(block, "生效", "Effective", fld(block, "更新", "Updated")),
+            fld(block, "场景", "Scenario"), fields(block, "别名", "Alias"),
+            fields(block, "检查", "Check"), entry_links(block, path, layout, "沿革", "History"), fld(block, "主题", "Topic"),
+        ))
+    return entries
+
+
+def active_entries(layout, domain=""):
+    ctx = layout.context_dir
+    paths = ([ctx / "domains" / f"domain-{slugify(domain)}.md"] if domain
+             else md_files(ctx / "domains", "domain-*.md"))
+    paths.append(ctx / PROJECT_FACTS_FILE)
+    return [e for path in paths if contained(path, ctx)
+            for e in entries_in(layout, path, read_text(path))
+            if not domain or e.domain == slugify(domain)]
+
+
+def owns_entry(e, source):
+    """允许 v0.3 无版本段的对话，能核实归属时拒绝串错同类型的来源。"""
+    doc = read_text(source)
+    blocks = list(revisions(doc))
+    if blocks:
+        return any(fld(b, "名称", "Name") == e.name and fld(b, "领域", "Domain") == e.domain
+                   and fld(b, "变更后", "After") == e.value for b in blocks)
+    if e.is_fact:
+        return True
+    lines = doc.splitlines()
+    name = fld(lines, "规则名", "Rule name").split("（change-kind：")[0]
+    domain = fld(lines, "领域", "Domain")
+    return (not name or name == e.name) and (not domain or slugify(domain) == e.domain)
+
+
+def entry_errors(layout, entries):
+    seen = set()
+    diagnostics = []
+    for e in entries:
+        target = f"{relative(e.path, layout.project)}:{e.line}"
+        if e.key in seen:
+            diagnostics.append(Diagnostic("error", "duplicate_current", f"现行条目重名 {e.name}", target,
+                                          "请核实适用范围与来源后消除冲突"))
+        seen.add(e.key)
+        folder = layout.conversation_dir if e.is_fact else layout.task_dir
+        source = (layout.fengwang_dir / e.source).resolve()
+        if not (e.value and e.source and contained(source, folder) and live_file(source)
+                and RECORD_FILE_RE.match(source.name) and owns_entry(e, source)):
+            diagnostics.append(Diagnostic("error", "invalid_source", f"缺少内容或来源类型不符 {e.name}",
+                                          target, f"检查 {folder.name} 中的对应记录"))
+    return diagnostics
+
+
+def prior_entry(layout, path, text, name):
+    matches = [e for e in entries_in(layout, path, text) if e.name == name]
+    if len(matches) > 1:
+        raise MemoryProblem("duplicate_current", f"存在多条现行值 {name}", str(path))
+    return matches[0] if matches else None
+
+
+def with_details(text, name, args, old, fact, en):
+    """规则变更不默默沿用未经复核的影响清单。别名和范围可延续。"""
+    if args.correction and not args.original_effective and old:
+        args.effective = old.effective or today()
+    lines = text.splitlines()
+    a, b = find_section(lines, CURRENT_FACTS_TITLES if fact else CURRENT_RULES_TITLES)
+    begin, end = parse_rule_blocks(lines, a, b, FACT_HEADING_RE if fact else RULE_HEADING_RE)[name]
+    idx = next(i for i in range(begin, end) if lines[i].startswith(("- **来源**", "- **Source**")))
+    more = []
+    if fact:
+        domain = args.domain if args.domain != "general" or not old else old.domain
+        more.append(field("Domain" if en else "领域", slugify(domain)))
+        more.append(field("Effective" if en else "生效", args.effective))
+    else:
+        for i in range(idx, end):
+            if lines[i].startswith(("- **生效**", "- **Effective**")):
+                lines[i] = field("Effective" if en else "生效", args.effective)
+    topic = args.topic or (old.topic if old else "")
+    if topic and topic != name:
+        more.append(field("Topic" if en else "主题", topic))
+    scope = args.scope or (old.scope if old else "")
+    if scope:
+        more.append(field("Scope" if en else "范围", scope))
+    for alias in args.alias or (old.aliases if old else []):
+        more.append(field("Alias" if en else "别名", alias))
+    for check in getattr(args, "impact_check", []):
+        more.append(field("Check" if en else "检查", check))
+    lines[idx:idx] = more
+    return "\n".join(lines) + "\n"
+
+
+def version_section(layout, record, old, new, args, en):
+    """版本正文随不可变来源保存。即使无 Git，也能找回旧事实和失效时点。"""
+    item = new or old
+    if old and old.effective and args.effective < old.effective and not args.correction:
+        raise MemoryProblem("invalid_memory_input", "生效日早于现行条目，纠错请明确指定 --correction")
+    if args.correction and not (old and new):
+        raise MemoryProblem("invalid_memory_input", "纠错需要指明被纠正的现行条目")
+    what = ("Fact" if item.is_fact else "Rule") if en else ("事实" if item.is_fact else "规则")
+    lines = ["", "## " + (f"{what} revision" if en else f"{what}版本"), ""]
+    def add(zh, english, value):
+        if value:
+            lines.append(field(english if en else zh, value))
+    add("名称", "Name", item.name)
+    add("领域", "Domain", item.domain)
+    add("生效", "Effective", args.effective)
+    add("动作", "Action", "retired" if not new else "corrected" if args.correction else
+        "modified" if old else "added")
+    add("范围", "Scope", item.scope)
+    add("原因", "Reason", args.summary)
+    if old:
+        add("变更前", "Before", old.value)
+        add("原生效", "Previous date", old.effective)
+        add("原范围", "Previous scope", old.scope)
+        add("原领域", "Previous domain", old.domain)
+        for alias in old.aliases:
+            add("原别名", "Previous alias", alias)
+        if old.source:
+            path = layout.fengwang_dir / old.source
+            add("前版来源", "Previous source", f"[{path.name}]({relative(path, record.parent)})")
+    if new:
+        add("变更后", "After", new.value)
+        if new.topic:
+            add("主题", "Topic", new.topic)
+        for alias in new.aliases:
+            add("别名", "Alias", alias)
+        for check in new.checks:
+            add("检查", "Check", check)
+    return "\n".join(lines) + "\n"
+
+
+def managed_text(text, key, content, heading=""):
+    start, stop = (f"<!-- FENGCHAO:{key}:{side} -->" for side in ("START", "END"))
+    block = f"{start}\n{content.rstrip()}\n{stop}"
+    if start in text or stop in text:
+        if text.count(start) != 1 or text.count(stop) != 1 or text.index(start) > text.index(stop):
+            raise MemoryProblem("unsafe_managed_block", f"受管标记损坏 {key}")
+        return text[:text.index(start)] + block + text[text.index(stop) + len(stop):]
+    if heading and heading in text.splitlines():
+        return text.replace(heading + "\n", heading + "\n\n" + block + "\n", 1)
+    return text + ("\n" if text.endswith("\n") else "\n\n") + block + "\n"
+
+
+def sync_navigation(layout, config):
+    """只维护派生导航。正文属用户，模板占位以外的段落保留。"""
+    en = is_en(config)
+    ctx = layout.context_dir
+    facts = ctx / PROJECT_FACTS_FILE
+    entries = active_entries(layout)
+    problems = entry_errors(layout, entries)
+    if problems:
+        raise MemoryProblem(problems[0].code, problems[0].message, problems[0].target)
+    groups = {}
+    by_path = {}
+    for e in entries:
+        groups.setdefault(e.domain, []).append(e)
+        by_path.setdefault(e.path, []).append(e)
+    risks = ctx/"debt-registry.md"
+    risk_domains = {slugify(cols[1].strip().strip("`")) for line in read_text(risks).splitlines()
+                    if line.startswith("|") and len(cols := line.strip("|").split("|")) == 5
+                    and LINK_RE.search(cols[-1])}
+    nav = ["### Topics" if en else "### 主题导航", ""]
+    effects = ["### Checks by rule" if en else "### 按规则检查", ""]
+    paths = md_files(ctx / "domains", "domain-*.md")
+    for path in paths + ([facts] if live_file(facts) else []):
+        items = by_path.get(path, [])
+        fact = path == facts
+        if not items and not fact:
+            memory_map = layout.fengwang_dir / "memory-map.md"
+            target = relative(path, memory_map.parent)
+            old = read_text(memory_map)
+            write_text(memory_map, "".join(l for l in old.splitlines(keepends=True)
+                                          if not (l.startswith("| context | current |") and f"]({target})" in l)))
+            continue
+        upsert_memory_map_row(
+            layout, config, record_type="fact" if fact else "context", status="current",
+            domain="general" if fact else path.stem[7:],
+            keywords=collect_keywords(*(e.terms for e in items)) if items else ("facts" if en else "事实"),
+            record_path=path, description=("Project facts" if fact else "Domain rules") if en
+            else ("用户确认的项目事实登记" if fact else "现行业务规则"))
+    for domain, items in sorted(groups.items()):
+        rules = [e for e in items if not e.is_fact]
+        anchors = [e for e in items if e.is_fact]
+        for path in sorted({e.path for e in items}):
+            names = "、".join(" / ".join((e.name, *e.aliases)) for e in items if e.path == path)
+            nav.append(f"- [{domain}]({relative(path, ctx)}) · {names}")
+        if rules:
+            path = rules[0].path
+            refs = [f"- [{e.name}]({relative(facts, path.parent)})" for e in anchors]
+            if domain in risk_domains:
+                refs.append(f"- [{'Known risks' if en else '已知风险'}]({relative(risks, path.parent)})")
+            previous = read_text(path)
+            if refs or "<!-- FENGCHAO:anchors:START -->" in previous:
+                body = "\n".join(refs) or ("(None)" if en else "（暂无）")
+                write_text(path, managed_text(previous, "anchors", body,
+                                              "## Core Entry Points" if en else "## 核心入口"))
+        for e in rules:
+            for check in e.checks:
+                source = relative(layout.fengwang_dir / e.source, ctx)
+                effects.append(f"- [{domain} / {e.name}]({relative(e.path, ctx)}) → {check} "
+                               f"[{'Source' if en else '来源'}]({source})")
+    for filename, key, lines, template in (
+        ("CONTEXT-INDEX.md", "domains", nav, context_index_template),
+        ("impact-matrix.md", "impact", effects, impact_matrix_template),
+    ):
+        path = ctx / filename
+        current = read_text(path) or template(config)
+        if len(lines) > 2 or f"<!-- FENGCHAO:{key}:START -->" in current:
+            write_text(path, managed_text(current, key, "\n".join(lines)))
+
+
+def section_items(text, *headers):
+    lines = text.splitlines()
+    i, j = find_section(lines, headers)
+    ignored = {"未记录", "无", "none", "not recorded"}
+    return [l[2:].strip() for l in lines[i+1:j]
+            if l.startswith("- ") and l[2:].strip() not in ignored] if i >= 0 else []
+
+
+def revisions(text):
+    for block in re.split(r"^## ", text, flags=re.MULTILINE)[1:]:
+        lines = block.splitlines()
+        if lines and lines[0] in ("事实版本", "规则版本", "Rule revision", "Fact revision"):
+            yield lines
+
+
+def signals_row(path, folder):
+    """单独索引否决、明确替代关系与事实旧值，不受摘要的 120 字符上限影响。"""
+    text = read_text(path)
+    clues = section_items(text, "## 用户明确否定的方案", "## Explicitly Rejected Options")
+    for block in revisions(text):
+        clues.extend([fld(block, "名称", "Name"), fld(block, "变更前", "Before"),
+                      *fields(block, "原别名", "Previous alias")])
+    for decision in section_items(text, "## 替代决定", "## Superseded decisions"):
+        for ref in LINK_RE.findall(decision):
+            target = (path.parent/ref).resolve()
+            clues.append(f"[{target.name}]({relative(target, folder)})")
+    if not clues:
+        return ""
+    domain = slugify(fld(text.splitlines(), "领域", "Domain", "general"))
+    return f"- [{path.name}]({relative(path, folder)}) `{domain}` " + " · ".join(filter(None, clues)) + "\n"
+
+
+SIGNAL_HEADER = "<!-- FENGCHAO:conversation-lookup:v1 -->\n"
+
+
+def sync_signals(layout, added=None):
+    folder = layout.conversation_dir
+    index = folder / "lookup.md"
+    current = read_text(index)
+    if current and not current.startswith(SIGNAL_HEADER):
+        raise MemoryProblem("unsafe_managed_block", "lookup.md 含人工内容，请先核对", str(index))
+    if added and current and not live_file(folder / "archive" / added.name):
+        row = signals_row(added, folder)
+        if row:
+            write_text(index, current + row)
+    else:
+        rows = [signals_row(p, folder) for p in record_paths(folder)]
+        write_text(index, SIGNAL_HEADER + "".join(rows))
+
+
+def ensure_record_links(layout, config):
+    """缺失索引只补行。即使 memory-map 丢失也能由正文和记录目录重新生成。"""
+    en = is_en(config)
+    memory_map = layout.fengwang_dir / "memory-map.md"
+    if not live_file(memory_map):
+        write_text(memory_map, memory_map_template(config))
+    existing = set(LINK_RE.findall(read_text(memory_map)))
+    missing_map_rows = []
+    for kind, folder in layout.record_dirs():
+        filename, template = {"task": ("TASK-INDEX.md", task_index_template),
+                              "changelog": ("CHANGELOG-INDEX.md", changelog_index_template),
+                              "conversation": ("CONVERSATION-INDEX.md", conversation_index_template),
+                              "plan": ("PLAN-INDEX.md", plan_index_template)}[kind]
+        index = folder / filename
+        if not live_file(index):
+            write_text(index, template(config))
+        links = set(LINK_RE.findall(read_text(index)))
+        missing_index_rows = []
+        for path in record_paths(folder):
+            link, target = relative(path, folder), relative(path, memory_map.parent)
+            if link in links and target in existing:
+                continue
+            raw = read_text(path)
+            lines = raw.splitlines()
+            title = (lines[0].lstrip("# ") if lines else path.stem).replace("|", " ")
+            domain = fld(lines, "领域", "Domain", "general")
+            state = fld(lines, "计划状态", "Plan status", "implemented" if kind == "task" else "historical")
+            if link not in links:
+                date = path.name[:10]
+                ref = f"[{path.name}]({link})"
+                fields_by_type = {
+                    "task": f"{title} | —", "changelog": f"{title} | `{fld(lines, '变更类型', 'Change type', '—')}`",
+                    "plan": f"`{state}` | {title}", "conversation": f"{title} | `no`"}
+                missing_index_rows.append(f"| {date} | `{domain}` | {fields_by_type[kind]} | {ref} |\n")
+            if target not in existing:
+                keywords = collect_keywords(title, *[l for l in lines[1:] if l and not l.startswith(("-", "#", "|"))])
+                description = "Historical record" if en else "历史记录"
+                missing_map_rows.append(f"| {kind} | {state} | {domain} | {keywords} | "
+                                        f"[{path.name}]({target}) | {description} |\n")
+        if missing_index_rows:
+            append_index_row(index, "".join(missing_index_rows))
+    if missing_map_rows:
+        append_index_row(memory_map, "".join(missing_map_rows))
+    sync_navigation(layout, config)
+    sync_signals(layout)
+
+
 def check_links(root: Path, markdown_file: Path) -> "list[Diagnostic]":
     diagnostics: "list[Diagnostic]" = []
     text = read_text(markdown_file)
@@ -2421,7 +3128,7 @@ def check_links(root: Path, markdown_file: Path) -> "list[Diagnostic]":
             target_path.relative_to(root.resolve())
         except ValueError:
             continue
-        if not target_path.exists():
+        if not live_file(target_path):
             diagnostics.append(
                 Diagnostic(
                     severity="error",
@@ -2449,6 +3156,14 @@ def memory_markdown_files(layout: Layout) -> "list[Path]":
         else:
             for markdown_file in directory.rglob("*.md"):
                 files[markdown_file] = None
+    tx = _pending.get()
+    if tx:
+        for path, content in tx.new.items():
+            if path.suffix == ".md":
+                if content is None:
+                    files.pop(path, None)
+                else:
+                    files[path] = None
     return list(files.keys())
 
 
@@ -2457,32 +3172,6 @@ def link_error_diagnostics(project: Path, layout: Layout) -> "list[Diagnostic]":
     for markdown_file in memory_markdown_files(layout):
         diagnostics.extend(check_links(project, markdown_file))
     return diagnostics
-
-
-def git_changed_files(project: Path) -> "list[str]":
-    try:
-        result = subprocess.run(
-            ["git", "status", "--short"],
-            cwd=project,
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            check=False,
-        )
-    except FileNotFoundError:
-        return []
-    if result.returncode != 0:
-        return []
-    changed: "list[str]" = []
-    for line in result.stdout.splitlines():
-        if not line.strip():
-            continue
-        entry = line[3:].strip()
-        # rename 格式 "old -> new"，取新路径
-        if " -> " in entry:
-            entry = entry.split(" -> ", 1)[1]
-        changed.append(entry.strip('"'))
-    return changed
 
 
 def memory_path_prefixes(config: ProjectConfig) -> "list[str]":
@@ -2502,9 +3191,339 @@ def memory_path_prefixes(config: ProjectConfig) -> "list[str]":
     return prefixes
 
 
-def project_change_paths(project: Path, config: ProjectConfig) -> "list[str]":
-    prefixes = tuple(memory_path_prefixes(config))
-    return [item for item in git_changed_files(project) if not item.startswith(prefixes)]
+# 交付范围。摘要仅驻留在被忽略的项目本地 tmp；提交范围只能验证记录声明的文件。
+class GitUnknown(Exception):
+    pass
+
+
+class GitView:
+    """单次检测共用一个超时。所有路径由 Git 的 NUL 输出解析，不经 shell。"""
+
+    def __init__(self, project, config, timeout=5):
+        self.project = project
+        self.config = config
+        self.until = time.monotonic() + timeout
+        self.exclude = tuple(memory_path_prefixes(config))
+        self.generated = {path: text for agent in AGENT_CHOICES
+                          for path, text in agent_artifact_files(config, agent).items()}
+        self.generated["opencode.json"] = opencode_config(config)
+        self.head = self.git("rev-parse", "--verify", "HEAD", optional=True).strip().decode()
+        self.branch = self.git("symbolic-ref", "--quiet", "--short", "HEAD", optional=True).strip().decode()
+        self.prefix = self.git("rev-parse", "--show-prefix").decode().rstrip("\n")
+
+    def git(self, *args, optional=False):
+        left = self.until - time.monotonic()
+        if left <= 0:
+            raise GitUnknown("Git 检测超时")
+        try:
+            done = subprocess.run(["git", "--no-optional-locks", "--literal-pathspecs", *args],
+                                  cwd=self.project, capture_output=True, timeout=left,
+                                  env=dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_NO_LAZY_FETCH="1"))
+        except (subprocess.TimeoutExpired, FileNotFoundError, PermissionError):
+            raise GitUnknown("Git 不可用或检测超时")
+        if done.returncode and not optional:
+            raise GitUnknown("无可用 Git 基线或对象，请核对工作区和提交范围")
+        return done.stdout if done.returncode == 0 else b""
+
+    def names(self, *args):
+        return {os.fsdecode(s) for s in self.git(*args, "--", ".").split(b"\0") if s}
+
+    def diff(self, *refs, added=False):
+        return self.names("diff", "--relative", "--no-renames", "--no-ext-diff", "--name-only", "-z",
+                          *(["--diff-filter=A"] if added else []), *refs)
+
+    def blob(self, ref, name):
+        return self.git("show", ref+":"+self.prefix+name, optional=True)
+
+    def user_content(self, name, data):
+        if name in self.generated and data == self.generated[name].encode():
+            return b""
+        if name in ("CLAUDE.md", "AGENTS.md"):
+            data = data.replace(("\n"+JOIN_MARKER+"\n").encode(), b"")
+            return re.sub(re.escape(MARKER_START.encode())+b".*?"+re.escape(MARKER_END.encode()),
+                          b"", data, flags=re.S).rstrip(b"\n")
+        if name == ".claude/settings.json":
+            try:
+                obj = json.loads(data or b"{}")
+                for event in ("SessionStart", "Stop"):
+                    hooks = obj.get("hooks", {})
+                    kept, _ = filter_fengchao_hooks(hooks.get(event, []))
+                    if kept:
+                        hooks[event] = kept
+                    else:
+                        hooks.pop(event, None)
+                if not obj.get("hooks"):
+                    obj.pop("hooks", None)
+                return json.dumps(obj, sort_keys=True).encode()
+            except (ValueError, TypeError, AttributeError):
+                pass
+        return data
+
+    def generated_only(self, name, ref, current=None):
+        if name not in self.generated and name not in ("CLAUDE.md", "AGENTS.md", ".claude/settings.json"):
+            return False
+        path = self.project / name
+        if current is None and path.is_symlink():
+            return False
+        data = self.blob(current, name) if current is not None else (file_bytes(path) or b"")
+        old = self.blob(ref, name) if ref else b""
+        return self.user_content(name, data) == self.user_content(name, old)
+
+    def fingerprint(self, name):
+        path = self.project / name
+        if not contained(path.parent, self.project) or Path(name).is_absolute() or ".." in Path(name).parts:
+            raise GitUnknown("项目路径越界")
+        if path.is_symlink():
+            return "120000:" + digest(os.fsencode(os.readlink(path)))
+        if not path.exists():
+            return "deleted"
+        if not path.is_file():
+            raise GitUnknown("包含子模块或非普通文件")
+        mode = "100755" if path.stat().st_mode & 0o111 else "100644"
+        h = hashlib.sha256()
+        with path.open("rb") as stream:
+            for block in iter(lambda: stream.read(262144), b""):
+                if time.monotonic() >= self.until:
+                    raise GitUnknown("内容比对超时")
+                h.update(block)
+        return mode+":"+h.hexdigest()
+
+    def snapshot(self, start=None):
+        if start and (start["branch"] != self.branch or not self.branch and start["head"] != self.head):
+            raise GitUnknown("分支已切换，请重新建立基线")
+        base = start["head"] if start else self.head
+        if base and base != self.head:
+            if not self.head:
+                raise GitUnknown("起始提交不可用")
+            self.git("merge-base", "--is-ancestor", base, self.head)
+        # 直接与起点比，包含会话期间已经提交但未登记的改动。
+        changes = self.diff(base) if base else self.names("ls-files", "-z", "--cached")
+        changes |= self.names("ls-files", "-z", "--others", "--exclude-standard")
+        if start:
+            changes |= set(start["files"])
+            if base != self.head and self.head:
+                changes |= self.diff(self.head)  # 起点不存在，提交后又被修改或删除的文件
+        result = {}
+        for name in sorted(changes):
+            if name.startswith(self.exclude) or self.generated_only(name, base):
+                continue
+            value = self.fingerprint(name)
+            if start and value == start["files"].get(name):
+                continue
+            result[name] = value
+        return {"branch": self.branch, "head": self.head, "files": result}
+
+
+def local_json(path, default=None):
+    if path.is_symlink() or not path.is_file():
+        return default
+    try:
+        return json.loads(path.read_bytes())
+    except (OSError, ValueError):
+        return default
+
+
+def local_path(project, name):
+    path = durable_state(project) / name
+    if not contained(path, project) or path.is_symlink() or path.parent.is_symlink():
+        raise GitUnknown("本地基线目录不可用")
+    return path
+
+
+def save_local(path, data):
+    atomic_bytes(path, json.dumps(data, ensure_ascii=True, sort_keys=True).encode())
+
+
+def prune_snapshots(project):
+    folder = durable_state(project)
+    if not folder.is_dir() or not contained(folder, project):
+        return
+    for path in folder.iterdir():
+        if re.fullmatch(r"(?:session-|stop-gate-|receipt-)[a-zA-Z0-9_.-]+", path.name):
+            if path.is_file() and not path.is_symlink() and time.time()-path.stat().st_mtime > 7*86400:
+                if path.name.startswith("stop-gate-") and not re.fullmatch(r"[a-f0-9]{64}", read_text(path)):
+                    continue
+                path.unlink(missing_ok=True)
+
+
+def capture_session(project, config, session, timeout=.32):
+    try:
+        prune_snapshots(project)
+        path = local_path(project, "session-"+session)
+        if path.exists() and session not in ("workspace", "unknown"):
+            return  # 宿主可能重复发送 SessionStart
+        snapshot = GitView(project, config, timeout).snapshot()
+        snapshot["started"] = time.time()
+        save_local(path, snapshot)
+    except (GitUnknown, OSError, ValueError):
+        pass  # 非代码项目也可照常检索、维护
+
+
+def changed_names(project, args):
+    names = set()
+    for file in optional_list(args.changed_file):
+        path = Path(file)
+        if path.is_absolute():
+            try:
+                path = path.relative_to(project)
+            except ValueError:
+                raise MemoryProblem("invalid_memory_input", "请用项目相对路径登记交付文件")
+        if ".." in path.parts or not path.parts or "\n" in file or "\r" in file:
+            raise MemoryProblem("invalid_memory_input", "交付路径越界或格式不安全")
+        names.add(path.as_posix())
+    return names
+
+
+def receipt_name(path):
+    return "receipt-"+digest(path.name.encode())+".json"
+
+
+def stage_receipt(layout, config, args, changelog):
+    names = changed_names(layout.project, args)
+    args.changed_file = sorted(names)
+    try:
+        view = GitView(layout.project, config)
+        if not names:
+            files = view.snapshot()["files"]
+            if len(files) == 1:
+                # 已有脏文件不自动认领。仅有一个新改动才可推断。
+                name, value = next(iter(files.items()))
+                sessions = [local_json(path, {}) for path in durable_state(layout.project).glob("session-*")]
+                if not any(x.get("branch") == view.branch and x.get("files", {}).get(name) == value
+                           for x in sessions if isinstance(x, dict)):
+                    names = set(files)
+                    args.changed_file = sorted(names)
+        values = {name: view.fingerprint(name) for name in names if not name.startswith(view.exclude)}
+        if not values:
+            return
+        receipt = dict(branch=view.branch, head=view.head, files=values, recorded=time.time(),
+                       record=relative(changelog, layout.project))
+        dest = local_path(layout.project, receipt_name(changelog))
+    except (GitUnknown, ValueError, OSError):
+        return
+
+    def finished():
+        try:
+            receipt["log"] = file_id(file_bytes(changelog))
+            prune_snapshots(layout.project)
+            save_local(dest, receipt)
+        except OSError:
+            pass  # 交付已落盘。本地检查会报告缺少摘要。
+    _pending.get().after.append(finished)
+
+
+def local_coverage(view, layout, baseline=None):
+    changes = view.snapshot(baseline)["files"]
+    if not changes:
+        return changes, [], [], "none"
+    latest = {}
+    for path in durable_state(layout.project).glob("receipt-*.json"):
+        item = local_json(path)
+        if not isinstance(item, dict) or time.time()-item.get("recorded", 0) > 7*86400:
+            continue
+        if item.get("branch") != view.branch or (baseline and item["recorded"] < baseline.get("started", 0)):
+            continue
+        log = layout.project / item.get("record", "")
+        if not contained(log, layout.changelog_dir) or not RECORD_FILE_RE.match(log.name):
+            continue
+        if not log.is_file():
+            log = layout.changelog_dir / "archive" / log.name
+        if not log.is_file() or (log.parent == layout.changelog_dir and file_id(file_bytes(log)) != item.get("log")):
+            continue
+        for name, value in item["files"].items():
+            if name not in latest or latest[name][0] < item["recorded"]:
+                latest[name] = (item["recorded"], value)
+    missing = [name for name in changes if name not in latest or latest[name][1] != changes[name]]
+    return changes, missing, [], "local"
+
+
+def range_coverage(view, layout, staged, base):
+    if staged:
+        origin, end, refs = view.head, "", ["--cached"]
+    else:
+        origin = view.git("rev-parse", "--verify", "--end-of-options", base+"^{commit}").strip().decode()
+        if not origin or not view.head:
+            raise GitUnknown("找不到指定的 Git 基线")
+        end, refs = "HEAD", [origin, "HEAD"]
+    changes = {name for name in view.diff(*refs)
+               if not name.startswith(view.exclude) and not view.generated_only(name, origin, end)}
+    if not changes:
+        return {}, [], [], "none"
+    logs = [name for name in view.diff(*refs, added=True)
+            if Path(name).parent == layout.changelog_dir.relative_to(view.project)
+            and RECORD_FILE_RE.match(Path(name).name)]
+    declared, unknown, stale = set(), set(), set()
+    for name in sorted(logs):
+        doc = view.blob(end, name)
+        files = section_items(doc.decode(), "## 涉及文件", "## Files")
+        if not files:
+            unknown |= changes
+            continue
+        matched = changes.intersection(files)
+        if not matched:
+            continue
+        if staged:
+            receipt = local_json(local_path(view.project, receipt_name(Path(name))))
+            if not receipt or receipt.get("log") != digest(doc):
+                unknown |= matched
+                continue
+            for file in matched:
+                info = view.git("ls-files", "--stage", "-z", "--", file)
+                actual = (info.split(b" ", 1)[0].decode()+":"+digest(view.blob("", file))
+                          if info else "deleted")
+                if actual == receipt["files"].get(file):
+                    declared.add(file)
+                else:
+                    stale.add(file)
+        else:
+            # 只证明提交范围与文件名覆盖，后续提交改过的同名文件必须另有一条记录。
+            landed = view.git("log", "-1", "--format=%H", "--diff-filter=A", "--no-renames",
+                              origin+"..HEAD", "--", name).decode().strip()
+            if not landed:
+                unknown |= matched
+                continue
+            later = view.diff(landed, "HEAD") if landed != view.head else set()
+            declared |= matched - later
+            stale |= matched & later
+    uncertain = (unknown - declared) - stale
+    return dict.fromkeys(sorted(changes)), sorted(changes-declared-uncertain), sorted(uncertain), (
+        "staged" if staged else "declared")
+
+
+def delivery_state(project, config, *, staged=False, base=None, session=None, timeout=5):
+    layout = resolve_layout(project, config)
+    try:
+        view = GitView(project, config, timeout)
+        if staged or base:
+            changes, missing, unknown, proof = range_coverage(view, layout, staged, base)
+        else:
+            start = None
+            if session:
+                start = local_json(local_path(project, "session-"+session))
+                if not start:
+                    start = local_json(local_path(project, "session-workspace"))
+                    if start and start.get("head") != view.head:
+                        raise GitUnknown("缺少本次会话基线，不能归属已提交的变化")
+                if not start or time.time()-start["started"] > 7*86400:
+                    raise GitUnknown("缺少有效会话基线")
+            changes, missing, unknown, proof = local_coverage(view, layout, start)
+        state = "uncovered" if missing else "unknown" if unknown else "covered" if changes else "clean"
+        stamp = digest(json.dumps([(k, changes[k]) for k in sorted(missing)]).encode())
+        return dict(state=state, proof=proof, missing=missing, unknown=unknown, files=len(changes), stamp=stamp)
+    except (OSError, ValueError, GitUnknown, KeyError, TypeError, AttributeError) as exc:
+        return dict(state="unknown", reason=str(exc), missing=[], unknown=[], files=0, proof="none")
+
+
+def coverage_diagnostics(info, layout):
+    if info["state"] == "unknown":
+        return [Diagnostic("warning", "coverage_unknown", info.get("reason", "未能核实文件范围"),
+                           ", ".join(info["unknown"]), "核对本次交付文件、暂存版本及来源")]
+    if not info["missing"]:
+        return []
+    names = ", ".join(info["missing"][:12])
+    code = "uncovered_changes" if any(layout.changelog_dir.glob("20*_*.md")) else "missing_changelog_for_changes"
+    return [Diagnostic("error", code, "以下改动缺少对应交付记录 "+names, names,
+                       "确认实际交付后运行 maintain，并逐个传入 --changed-file")]
 
 
 def collect_check_diagnostics(
@@ -2512,7 +3531,7 @@ def collect_check_diagnostics(
     config: ProjectConfig,
     layout: Layout,
     *,
-    require_records: bool,
+    require_records: bool = False,
 ) -> "list[Diagnostic]":
     diagnostics: "list[Diagnostic]" = []
     required = [
@@ -2538,6 +3557,9 @@ def collect_check_diagnostics(
             )
 
     diagnostics.extend(link_error_diagnostics(project, layout))
+    diagnostics.extend(entry_errors(layout, active_entries(layout)))
+    if (durable_state(project) / "pending").exists():
+        diagnostics.append(Diagnostic("error", "recovery_required", "存在未完成的记忆写入", fix="compact --recover"))
 
     memory_map = layout.fengwang_dir / "memory-map.md"
     if memory_map.exists():
@@ -2554,43 +3576,21 @@ def collect_check_diagnostics(
                 )
 
     if require_records:
-        changes = project_change_paths(project, config)
-        if changes:
-            has_changelog_today = bool(list(layout.changelog_dir.glob(f"{today()}_*.md")))
-            has_task_today = bool(list(layout.task_dir.glob(f"{today()}_*.md")))
-            if not has_changelog_today:
-                diagnostics.append(
-                    Diagnostic(
-                        severity="error",
-                        code="missing_changelog_for_changes",
-                        message="检测到项目 git 变更，但当天没有任何 changelog 记录",
-                        fix="真实交付后运行 `fengchao.py maintain --title ... --summary ... --implementation ...`（lite 交付也会写 changelog）",
-                    )
-                )
-                if not has_task_today:
-                    diagnostics.append(
-                        Diagnostic(
-                            severity="warning",
-                            code="missing_task_record_for_changes",
-                            message="当天也没有 task-record（lite 交付只需 changelog，可忽略；full 交付请补 task-record）",
-                            fix="如本次交付有业务含义，用 --business-change 走 full 档",
-                        )
-                    )
+        diagnostics.extend(coverage_diagnostics(delivery_state(project, config), layout))
     return diagnostics
 
 
 def check_project(project: Path, args: argparse.Namespace) -> int:
     config = load_config(project)
     layout = resolve_layout(project, config)
-    require = bool(args.strict or args.require_records_for_git_changes)
-    diagnostics = collect_check_diagnostics(project, config, layout, require_records=require)
-    return emit_envelope(
-        "check",
-        diagnostics,
-        fmt=args.format,
-        ok_message="FengChao check passed",
-        warn_mode=bool(args.warn),
-    )
+    diagnostics = collect_check_diagnostics(project, config, layout)
+    info = None
+    if args.strict or args.require_records_for_git_changes or args.staged or args.base:
+        info = delivery_state(project, config, staged=args.staged, base=args.base)
+        diagnostics.extend(coverage_diagnostics(info, layout))
+    return emit_envelope("check", diagnostics, fmt=args.format,
+                         payload={"delivery": info} if info else {},
+                         ok_message="FengChao check passed", warn_mode=bool(args.warn))
 
 
 # ---------------------------------------------------------------------------
@@ -2615,8 +3615,6 @@ def maintain_project(project: Path, args: argparse.Namespace) -> int:
         )
         return EXIT_USAGE
 
-    ensure_dir(layout.task_dir)
-    ensure_dir(layout.changelog_dir)
     write_if_missing(layout.task_dir / "TASK-INDEX.md", task_index_template(config))
     write_if_missing(layout.changelog_dir / "CHANGELOG-INDEX.md", changelog_index_template(config))
 
@@ -2626,7 +3624,19 @@ def maintain_project(project: Path, args: argparse.Namespace) -> int:
         args.from_conversation, config, config.conversation_dir
     )
 
+    for sources, directory in [(args.from_plan, layout.plan_dir),
+                               (args.from_conversation, layout.conversation_dir)]:
+        for i, name in enumerate(sources):
+            target = (layout.memory_root / name).resolve()
+            external = name.startswith("../")
+            if not target.is_file() or not contained(target, project):
+                raise MemoryProblem("invalid_source", f"交付来源缺失或不在项目内 {name}")
+            if external:
+                sources[i] = relative(target, layout.task_dir if write_task else layout.changelog_dir)
+            elif not contained(target, directory) or not RECORD_FILE_RE.match(target.name):
+                raise MemoryProblem("invalid_source", f"交付来源类型不符 {name}")
     task_path = next_record_path(layout.task_dir, args.title) if write_task else None
+    revision = ""
     changelog_path = next_record_path(layout.changelog_dir, args.title)
 
     # B4：先在内存中完成语义合并，失败则整体失败、不写任何文件
@@ -2635,6 +3645,7 @@ def maintain_project(project: Path, args: argparse.Namespace) -> int:
     if tier == "full":
         domain_path = layout.context_dir / "domains" / f"domain-{slugify(args.domain)}.md"
         base_text = read_text(domain_path) or domain_template(config, args.domain)
+        old = prior_entry(layout, domain_path, base_text, args.rule_name)
         merged_domain_text, merge_diags = merge_domain_rule(
             base_text,
             kind=args.change_kind,
@@ -2648,13 +3659,24 @@ def maintain_project(project: Path, args: argparse.Namespace) -> int:
         )
         if any(d.severity == "error" for d in merge_diags):
             return emit_envelope("maintain", merge_diags, fmt=fmt)
+        if args.change_kind != "removed":
+            merged_domain_text = with_details(merged_domain_text, args.rule_name, args, old, False, en)
+        new = prior_entry(layout, domain_path, merged_domain_text, args.rule_name)
+        revision = version_section(layout, task_path, old, new, args, en)
 
+    stage_receipt(layout, config, args, changelog_path)
     created: "list[str]" = []
     if write_task:
-        write_text(task_path, task_record_content(config, args, changelog_path.name))
+        write_text(task_path, task_record_content(config, args, changelog_path.name) + revision)
         update_task_index(layout.task_dir / "TASK-INDEX.md", args, task_path)
         created.append(str(task_path.relative_to(project)))
-    write_text(changelog_path, changelog_content(config, args, task_path.name if write_task else ""))
+    log = changelog_content(config, args, task_path.name if write_task else "")
+    if not write_task and (args.from_plan or args.from_conversation):
+        log += "\n## " + ("Sources" if en else "关联来源") + "\n\n"
+        log += project_relative_link_list(args.from_plan + args.from_conversation) + "\n"
+    if not write_task and args.evidence:
+        log += "\n## " + ("Evidence" if en else "交付凭据") + "\n\n" + bullet_list(args.evidence) + "\n"
+    write_text(changelog_path, log)
     update_changelog_index(layout.changelog_dir / "CHANGELOG-INDEX.md", args, changelog_path)
     created.append(str(changelog_path.relative_to(project)))
 
@@ -2672,7 +3694,7 @@ def maintain_project(project: Path, args: argparse.Namespace) -> int:
             domain=args.domain,
             keywords=keywords,
             record_path=task_path,
-            description="已落地开发任务" if not en else "Landed development task",
+            description="已交付任务" if not en else "Delivered task",
         )
     update_memory_map(
         layout,
@@ -2685,6 +3707,10 @@ def maintain_project(project: Path, args: argparse.Namespace) -> int:
         description="已落地变更记录" if not en else "Landed change record",
     )
 
+    if tier == "full":
+        sync_navigation(layout, config)
+    activity_topic = (new or old).topic or args.rule_name if tier == "full" else ""
+    record_activity(layout, config, args, [activity_topic] if activity_topic else [])
     # B4 步骤 4：合并完成后自动跑链接校验
     diagnostics: "list[Diagnostic]" = []
     if tier == "full":
@@ -2709,7 +3735,6 @@ def maintain_project(project: Path, args: argparse.Namespace) -> int:
 def plan_project(project: Path, args: argparse.Namespace) -> int:
     config = load_config(project)
     layout = resolve_layout(project, config)
-    ensure_dir(layout.plan_dir)
     write_if_missing(layout.plan_dir / "PLAN-INDEX.md", plan_index_template(config))
     plan_path = next_record_path(layout.plan_dir, args.title)
     write_text(plan_path, plan_record_content(config, args))
@@ -2746,10 +3771,10 @@ def conversation_project(project: Path, args: argparse.Namespace) -> int:
                 code="invalid_fact_format",
                 message=f"--confirmed-fact 需要 `名称=值` 格式，收到：{raw}",
                 target=raw,
-                fix='例：--confirmed-fact "设计单提交审核入口=POST /liangang/workorder/submitReview"',
+                fix='例：--confirmed-fact "设计单提交审核入口=POST /example/reviews/submit"',
             )
             return emit_envelope("conversation", [diag], fmt=fmt)
-        parsed.append(pair)
+        parsed.append((one_line(pair[0], "fact"), one_line(pair[1], "value")))
 
     conversation_path = next_record_path(layout.conversation_dir, args.title)
     facts_path = layout.context_dir / PROJECT_FACTS_FILE
@@ -2759,9 +3784,16 @@ def conversation_project(project: Path, args: argparse.Namespace) -> int:
     # 先合并：全部事实在内存中完成，任一失败则整体失败，连对话记录都不写
     merged_facts_text = None
     actions: "list[str]" = []
+    notes = ""
+    names = [name for name, _ in parsed] + retired
+    topic_domains = {}
+    activity_topics = []
+    if len(set(names)) != len(names):
+        raise MemoryProblem("invalid_memory_input", "一次操作内同一事实只能出现一次")
     if parsed or retired:
         merged_facts_text = read_text(facts_path) or project_facts_template(config)
         for name, value in parsed:
+            old = prior_entry(layout, facts_path, merged_facts_text, name)
             merged_facts_text, diags, action = merge_project_fact(
                 merged_facts_text,
                 name=name,
@@ -2774,8 +3806,14 @@ def conversation_project(project: Path, args: argparse.Namespace) -> int:
             )
             if any(d.severity == "error" for d in diags):
                 return emit_envelope("conversation", diags, fmt=fmt)
+            merged_facts_text = with_details(merged_facts_text, name, args, old, True, en)
+            new = prior_entry(layout, facts_path, merged_facts_text, name)
+            activity_topics.append(new.topic or name)
+            topic_domains[new.topic or name] = new.domain
+            notes += version_section(layout, conversation_path, old, new, args, en)
             actions.append(f"{action} {name}")
         for name in retired:
+            old = prior_entry(layout, facts_path, merged_facts_text, name)
             merged_facts_text, diags = retire_project_fact(
                 merged_facts_text,
                 name=name,
@@ -2786,11 +3824,21 @@ def conversation_project(project: Path, args: argparse.Namespace) -> int:
             )
             if any(d.severity == "error" for d in diags):
                 return emit_envelope("conversation", diags, fmt=fmt)
+            activity_topics.append(old.topic or name)
+            topic_domains[old.topic or name] = old.domain
+            notes += version_section(layout, conversation_path, old, None, args, en)
             actions.append(f"retired {name}")
 
-    ensure_dir(layout.conversation_dir)
     write_if_missing(layout.conversation_dir / "CONVERSATION-INDEX.md", conversation_index_template(config))
-    write_text(conversation_path, conversation_record_content(config, args))
+    if args.supersedes:
+        notes += "\n## " + ("Superseded decisions" if en else "替代决定") + "\n\n"
+        for target in normalize_memory_relative(args.supersedes, config, config.conversation_dir):
+            ref = (layout.memory_root / target).resolve()
+            if not (ref.is_file() and contained(ref, layout.conversation_dir)
+                    and section_items(read_text(ref), "## 用户明确否定的方案", "## Explicitly Rejected Options")):
+                raise MemoryProblem("invalid_source", f"缺少被替代的否决记录 {target}")
+            notes += f"- [{ref.name}]({relative(ref, conversation_path.parent)})\n"
+    write_text(conversation_path, conversation_record_content(config, args) + notes)
     update_conversation_index(layout.conversation_dir / "CONVERSATION-INDEX.md", args, conversation_path)
     update_memory_map(
         layout,
@@ -2805,24 +3853,11 @@ def conversation_project(project: Path, args: argparse.Namespace) -> int:
 
     created = [str(conversation_path.relative_to(project))]
     if merged_facts_text is not None:
-        ensure_dir(facts_path.parent)
         write_text(facts_path, merged_facts_text)
         created.append(str(facts_path.relative_to(project)))
-        # 事实名与值本身就是最好的触发词，优先入 keywords 以提升后续路由命中
-        upsert_memory_map_row(
-            layout,
-            config,
-            record_type="fact",
-            status="current",
-            domain=args.domain,
-            keywords=collect_keywords(
-                *[f"{name} {value}" for name, value in parsed],
-                args.fact_kind,
-                extra=["事实", "入口", "配置", "约定"] if not en else ["fact", "entry", "config", "convention"],
-            ),
-            record_path=facts_path,
-            description="用户确认的项目事实登记" if not en else "User-confirmed project facts",
-        )
+        sync_navigation(layout, config)
+    sync_signals(layout, conversation_path)
+    record_activity(layout, config, args, activity_topics, topic_domains)
 
     # 事实写入真相层后自动跑链接校验（与 maintain full 档同纪律）
     diagnostics = link_error_diagnostics(project, layout) if merged_facts_text is not None else []
@@ -2973,68 +4008,771 @@ def score_memory_rows(
     return scored
 
 
+# 共享主题热度。值只来自明确事件，不从请求内容或路由命中次数推断。
+@dataclass(frozen=True)
+class HotTopic:
+    domain: str
+    topic: str
+    day: str
+    recent: float = 0.0
+    regular: float = 0.0
+    events: tuple = ()
+
+    def cooled(self, date):
+        elapsed = max(0, (dt.date.fromisoformat(date) - dt.date.fromisoformat(self.day)).days)
+        return self.recent * 2 ** (-elapsed / 7), self.regular * 2 ** (-elapsed / 60)
+
+    def weight(self, date):
+        recent, regular = self.cooled(date)
+        return min(1.0, 0.7 * (1 - math.exp(-recent / 3)) + 0.3 * (1 - math.exp(-regular / 8)))
+
+    def mentioned(self, date, event=""):
+        # 任务标记仅存摘要。默认每天一次，显式事件同一主题每天至多三次。
+        token = digest(event.encode("utf-8"))[:16] if event else "daily"
+        key = date + "." + token
+        events = self.events if self.day == date else tuple(
+            e for e in self.events if (dt.date.fromisoformat(date) - dt.date.fromisoformat(e[:10])).days < 30)
+        if (date < self.day or key in events or sum(e.startswith(date) for e in events) >= 3
+                or (event and any(e.endswith("." + token) for e in events))):
+            return self
+        fast, slow = self.cooled(date)
+        return replace(self, day=date, recent=fast+1, regular=slow+1, events=events+(key,))
+
+
+HOT_HEADER = "<!-- FENGCHAO:topics:v1 -->"
+
+
+def read_topics(layout):
+    path = layout.fengwang_dir / "hotspots.md"
+    text = read_text(path)
+    if text and not text.startswith(HOT_HEADER):
+        raise MemoryProblem("unsafe_managed_block", "hotspots.md 不是蜂巢热点表", str(path))
+    items = {}
+    for line in text.splitlines():
+        if not line.startswith("| ") or line.startswith(("| Domain |", "| 领域 |")):
+            continue
+        cols = [x.strip() for x in line[1:-1].split("|")]
+        try:
+            domain, topic, day, fast, slow, events = cols
+            dt.date.fromisoformat(day)
+            item = HotTopic(domain, topic, day, float(fast), float(slow), tuple(events.split()))
+            if not math.isfinite(item.recent + item.regular) or min(item.recent, item.regular) < 0:
+                raise ValueError
+            for key in item.events:
+                dt.date.fromisoformat(key[:10])
+            if (domain, topic) in items:
+                raise ValueError
+            items[domain, topic] = item
+        except ValueError:
+            raise MemoryProblem("unsafe_managed_block", "热点有冲突，请检查表格", str(path))
+    return items
+
+
+def safe_topics(layout):
+    try:
+        return read_topics(layout)
+    except MemoryProblem:
+        return {}  # 热点损坏也不影响业务记忆的读取。
+
+
+def write_topics(layout, config, items):
+    en = is_en(config)
+    title = "# Shared project topics" if en else "# 项目共享热点"
+    description = ("Derived attention only. Use hotspot to see current scores." if en else
+                   "关注度仅用于排序。用 hotspot 查看衰减后的热度。")
+    header = ("Domain | Topic | Last | Recent | Regular | Events" if en else
+              "领域 | 主题 | 最近关注 | 近期 | 长期 | 去重标记")
+    rows = [HOT_HEADER, title, "", description, "", "| "+header+" |", "|---|---|---|---|---|---|"]
+    for key in sorted(items):
+        e = items[key]
+        rows.append(f"| {e.domain} | {e.topic} | {e.day} | {e.recent:.8f} | {e.regular:.8f} | "
+                    f"{' '.join(e.events)} |")
+    write_text(layout.fengwang_dir / "hotspots.md", "\n".join(rows) + "\n")
+
+
+def handoff_items(layout):
+    """待办由用户明确指定，独立于可丢弃的热度数据。"""
+    path = layout.fengwang_dir / "handoff.md"
+    text = read_text(path)
+    if not text:
+        return {}
+    managed_text(text, "handoff", "")
+    if "<!-- FENGCHAO:handoff:START -->" not in text:
+        return {}
+    body = text.split("<!-- FENGCHAO:handoff:START -->")[1].split("<!-- FENGCHAO:handoff:END -->")[0]
+    rows = {}
+    for line in body.splitlines():
+        if not line.startswith("| ") or line.startswith(("| Domain |", "| 领域 |")):
+            continue
+        cells = [x.strip() for x in line[1:-1].split("|")]
+        if len(cells) != 4 or tuple(cells[:2]) in rows:
+            raise MemoryProblem("unsafe_managed_block", "交接表需要人工核对", str(path))
+        rows[tuple(cells[:2])] = (cells[2], cells[3])
+    return rows
+
+
+def update_handoff(layout, config, key, step):
+    path = layout.fengwang_dir / "handoff.md"
+    items = handoff_items(layout)
+    if step:
+        items[key] = (today(), step)
+    else:
+        items.pop(key, None)
+    header = ("| Domain | Topic | Updated | Next |" if is_en(config)
+              else "| 领域 | 主题 | 更新 | 下一步 |")
+    rows = [header, "|---|---|---|---|"]
+    for (domain, topic), (day, note) in sorted(items.items()):
+        rows.append(f"| {domain} | {topic} | {day} | {note} |")
+    title = "# Pending work" if is_en(config) else "# 待交接事项"
+    write_text(path, managed_text(read_text(path) or title+"\n", "handoff", "\n".join(rows)))
+
+
+def record_activity(layout, config, args, defaults, domains=None):
+    topics = [args.topic] if args.topic else defaults
+    if not topics:
+        return
+    items = {} if args.no_heat else read_topics(layout)
+    for topic in topics:
+        topic = one_line(topic, "topic")
+        key = (domains or {}).get(topic, slugify(args.domain or "general")), topic
+        step = "" if getattr(args, "done", False) else getattr(args, "next_step", None)
+        if step is not None:
+            update_handoff(layout, config, key, step)
+        if not args.no_heat:
+            item = items.get(key, HotTopic(*key, today()))
+            items[key] = item.mentioned(today(), args.event)
+    if not args.no_heat:
+        write_topics(layout, config, items)
+
+
+def ranked_topics(layout, domain="", limit=5):
+    date = today()
+    topics = safe_topics(layout)
+    pending = handoff_items(layout)
+    result = []
+    for key in topics.keys() | pending.keys():
+        if domain and key[0] != slugify(domain):
+            continue
+        t = topics.get(key)
+        updated, step = pending.get(key, ("", ""))
+        result.append(dict(domain=key[0], topic=key[1], last=t.day if t else updated,
+                           heat=round(100*t.weight(date), 2) if t else 0, next=step))
+    return sorted(result, key=lambda t: (-t["heat"], t["domain"], t["topic"]))[:limit]
+
+
+def hotspot_project(project, args):
+    config = load_config(project)
+    layout = resolve_layout(project, config)
+    if args.limit <= 0:
+        raise MemoryProblem("invalid_memory_input", "--limit 至少为 1")
+    if args.no_heat and args.topic and not (args.next_step or args.done):
+        raise MemoryProblem("invalid_memory_input", "--no-heat 与 --topic 不能一起更新热点")
+    if (args.next_step or args.done or args.event) and not args.topic:
+        raise MemoryProblem("invalid_memory_input", "更新热点需要 --topic")
+    if args.topic:
+        record_activity(layout, config, args, [])
+    read_topics(layout)
+    rows = ranked_topics(layout, args.domain, args.limit)
+    if args.format == "json":
+        return emit_envelope("hotspot", [], fmt="json", payload={"topics": rows})
+    for t in rows:
+        print(f"{t['domain']} / {t['topic']}   {t['heat']:.2f}   {t['last']}   {t['next']}".rstrip())
+    if not rows:
+        print("No shared topics." if is_en(config) else "暂无项目热点。")
+    return EXIT_OK
+
+
+# 快捷入口只影响展开顺序。任何 current 值都要回到条目正文和实际来源核对。
+FILLER = set("现在 怎么 如何 什么 这个 之前 需要 我要 可以 规定 准备 修改 处理 来历 是否 哪些 要求 一个 项目 已经".split())
+FILLER.update("the for of on what how do does to is it a an current change history".split())
+
+
+def terms_for(text):
+    return set(tokenize_for_scoring(text)) - FILLER
+
+
+def relevance(query, name, body="", aliases=(), weights=None):
+    """返回可解释的匹配分。没有业务词交集的候选永远不能靠热度入选。"""
+    lowered, tokens = query
+    exact = next((x for x in (name, *aliases) if x and x.casefold() in lowered), "")
+    strong = terms_for(" ".join((name, *aliases))) & tokens
+    matches = strong | (tokens & terms_for(body))
+    if not matches and not exact:
+        return 0, ""
+    score = 16 if exact else 0
+    score += sum((3 if t in strong else 1) * (weights or {}).get(t, 1) for t in sorted(matches))
+    return score, (exact or " ".join(sorted(matches)[:6]))
+
+
+def section_body(text, *headers):
+    lines = text.splitlines()
+    i, j = find_section(lines, headers)
+    return " ".join(line.strip() for line in lines[i+1:j] if line.strip()) if i >= 0 else ""
+
+
+def source_record(layout, target, folder=None):
+    path = (layout.fengwang_dir / target).resolve()
+    if (not RECORD_FILE_RE.match(path.name) or not contained(path, folder or layout.memory_root)
+            or not path.is_file()):
+        return None
+    return path
+
+
+def record_order(path):
+    match = RECORD_FILE_RE.match(path.name)
+    return (match.group(1), int(match.group(2))) if match else ("", 0)
+
+
+def as_of_candidates(layout, args, query):
+    """时间点查询单独沿版本回放，旧证据不足时不把今天的值外推到过去。"""
+    when = dt.date.fromisoformat(args.as_of).isoformat()
+    changes = {}
+    for kind, folder in (("task", layout.task_dir), ("conversation", layout.conversation_dir)):
+        for path in sorted(record_paths(folder), key=record_order):
+            for block in revisions(read_text(path)):
+                name, domain = fld(block, "名称", "Name"), fld(block, "领域", "Domain")
+                if not name:
+                    continue
+                # 项目事实跨领域仍复用同一名称。先回放，再按目标日期的归属筛选。
+                key = (kind, domain if kind == "task" else "", name)
+                history = changes.setdefault(key, [])
+                effective = fld(block, "生效", "Effective")
+                action = fld(block, "动作", "Action")
+                before = fld(block, "原生效", "Previous date")
+                if before and not history:
+                    history.append((before, "previous", fld(block, "变更前", "Before"),
+                                    fld(block, "原范围", "Previous scope"), path,
+                                    fld(block, "原领域", "Previous domain", domain),
+                                    fields(block, "原别名", "Previous alias")))
+                if action == "corrected" and history:
+                    history.pop()
+                aliases = (fields(block, "原别名", "Previous alias") if action == "retired"
+                           else fields(block, "别名", "Alias"))
+                history.append((effective, action, fld(block, "变更后", "After"),
+                                fld(block, "范围", "Scope"), path, domain, aliases))
+    results = []
+    for (kind, _, name), history in changes.items():
+        eligible = [h for h in history if h[0] and h[0] <= when]
+        if not eligible:
+            continue
+        date, action, value, scope, path, domain, aliases = eligible[-1]
+        if args.domain and slugify(args.domain) != domain:
+            continue
+        if args.scope and scope and args.scope.casefold() not in scope.casefold():
+            continue
+        score, reason = relevance(query, name, value + " " + scope, aliases)
+        if not score:
+            continue
+        if scope and (args.scope or scope.casefold() in query[0]):
+            score += 32
+        source = relative(path, layout.fengwang_dir)
+        results.append(dict(type=kind, name=name, domain=domain, target=source, source=source,
+                            effective=date, scope=scope, action=action, score=score, match=reason,
+                            state="retired" if action == "retired" else "as_of", description=value or action))
+    return results
+
+
+def routed_entries(layout, args, query):
+    """已知主题按树展开。旧项目、缺行或别名未命中时直接读现行区，不要求先重建。"""
+    if args.domain:
+        return active_entries(layout, args.domain)
+    ctx = layout.context_dir
+    nav = read_text(ctx / "CONTEXT-INDEX.md")
+    if "<!-- FENGCHAO:domains:START -->" not in nav:
+        return active_entries(layout)
+    exact, related, indexed = set(), set(), set()
+    for line in nav.splitlines():
+        if not line.startswith("- [") or " · " not in line:
+            continue
+        link, _, topics = line.partition(" · ")
+        refs = LINK_RE.findall(link)
+        if len(refs) != 1 or not refs[0].startswith("domains/domain-"):
+            continue
+        path = ctx / refs[0]
+        if not contained(path, ctx/"domains"):
+            continue
+        indexed.add(path)
+        if any(word and word.casefold() in query[0] for word in re.split("、| / ", topics)):
+            exact.add(path)
+        elif terms_for(topics) & query[1]:
+            related.add(path)
+    if not exact:
+        return active_entries(layout)
+    extra = set(md_files(ctx/"domains", "domain-*.md")) - indexed
+    chosen = exact | related | extra | {ctx/PROJECT_FACTS_FILE}
+    entries = [e for path in sorted(chosen) if contained(path, ctx)
+               for e in entries_in(layout, path, read_text(path))]
+    if not any(name.casefold() in query[0] for e in entries for name in (e.name, *e.aliases)):
+        return active_entries(layout)
+    return entries
+
+
+def current_candidates(layout, args, query, topics):
+    entries = routed_entries(layout, args, query)
+    weights = {}
+    counts = {}
+    for e in entries:
+        counts[e.key] = counts.get(e.key, 0) + 1
+        for term in terms_for(e.terms) & query[1]:
+            weights[term] = weights.get(term, 0) + 1
+    weights = {t: 1 + math.log((len(entries)+1)/(df+1)) for t, df in weights.items()}
+    results, history = [], []
+    focus = terms_for(args.focus)
+    for e in entries:
+        if args.scope and e.scope and args.scope.casefold() not in e.scope.casefold():
+            continue
+        edges = e.checks if args.intent == "change" else ()
+        body = " ".join((e.value, e.scope, e.scenario, e.domain, e.topic, *edges))
+        score, matched = relevance(query, e.name, body, e.aliases, weights)
+        if not score:
+            continue
+        topic = topics.get((e.domain, e.topic or e.name))
+        heat = topic.weight(today()) if topic else 0
+        score += heat + (1.5 if focus & terms_for(e.terms+" "+e.domain) else 0)
+        if e.scope and (args.scope or e.scope.casefold() in query[0]):
+            score += 32
+        if e.domain and e.domain in query[1]:
+            score += 8
+        folder = layout.conversation_dir if e.is_fact else layout.task_dir
+        path = source_record(layout, e.source, folder)
+        invalid = not e.value or path is None or counts[e.key] != 1 or not owns_entry(e, path)
+        result = dict(type="fact" if e.is_fact else "context", name=e.name, domain=e.domain,
+                      state="uncertain" if invalid else "current", description=e.value,
+                      target=relative(e.path, layout.fengwang_dir), line=e.line, match=matched,
+                      source=e.source, score=round(100+score, 3))
+        if e.scope:
+            result["scope"] = e.scope
+        if e.effective:
+            result["effective"] = e.effective
+        if e.kind:
+            result["kind"] = e.kind
+        if heat:
+            result["heat"] = round(heat*100, 2)
+        if args.intent == "change" and not e.is_fact:
+            result["checks"] = list(e.checks)
+            if not e.checks:
+                result["verify"] = "impact"
+        results.append(result)
+        if args.intent == "history":
+            for i, target in enumerate(e.history[:max(args.limit, 3)]):
+                history.append((e, target, 150+score-i, "superseded"))
+            history.append((e, e.source, 92+score, "historical"))
+    results.sort(key=lambda x: -x["score"])
+    # 精确点名后不展开只共享通用尾词的旁支。同名、同主题例外和适用范围必须保留。
+    named = [r["name"] for r in results if r["name"].casefold() in query[0]]
+    if named:
+        results = [r for r in results if any(name in r["name"] for name in named)
+                   or len(terms_for(r["match"])) >= 2 or r.get("scope")]
+        chosen = {(r["domain"], r["name"]) for r in results}
+        history = [h for h in history if (h[0].domain, h[0].name) in chosen]
+    return results, history, entries
+
+
+def add_uncertainty(results, args, diagnostics):
+    groups = {}
+    for row in results:
+        if row["state"] in ("current", "uncertain", "as_of"):
+            groups.setdefault(row["name"], []).append(row)
+    for name, rows in groups.items():
+        explicit = [r for r in rows if r["domain"] in terms_for(args.query)
+                    or (r.get("scope") and r["scope"].casefold() in args.query.casefold())]
+        if len(rows) == 1 and rows[0]["state"] == "uncertain":
+            diagnostics.append(Diagnostic("warning", "invalid_source", f"{name} 来源或内容待核实"))
+        if len(rows) < 2:
+            continue
+        if len(explicit) != 1:
+            domains = ", ".join(sorted({r["domain"] for r in rows}))
+            diagnostics.append(Diagnostic("warning", "ambiguous_match",
+                                          f"{name} 有多个候选，请确认范围或用 --domain 筛选 {domains}"))
+        for r in rows:
+            if len(explicit) != 1 or r is not explicit[0]:
+                r["state"] = "ambiguous"
+
+
+def conversation_candidates(layout, args, query, domains):
+    """lookup 仅作提示；否决与替代均以记录原文为准。"""
+    folder = layout.conversation_dir
+    index = read_text(folder / "lookup.md")
+    candidates, superseded = {}, set()
+    if index.startswith(SIGNAL_HEADER):
+        for line in index.splitlines():
+            links = LINK_RE.findall(line)
+            if not links:
+                continue
+            match = query[1] & terms_for(line)
+            related = args.intent == "change" and any("`"+d+"`" in line for d in domains)
+            if not match and len(links) < 2 and not related:
+                continue
+            path = (folder / links[0]).resolve()
+            if path.is_file() and contained(path, folder) and RECORD_FILE_RE.match(path.name):
+                candidates[path] = read_text(path)
+    else:
+        candidates = {p: read_text(p) for p in record_paths(folder)}
+    for path, text in candidates.items():
+        for label in section_items(text, "## 替代决定", "## Superseded decisions"):
+            superseded.update((path.parent / ref).resolve() for ref in LINK_RE.findall(label))
+    result = []
+    for path, text in candidates.items():
+        domain = slugify(fld(text.splitlines(), "领域", "Domain", "general"))
+        target = relative(path, layout.fengwang_dir)
+        rejected = section_items(text, "## 用户明确否定的方案", "## Explicitly Rejected Options")
+        for negative in rejected if not args.domain or domain == slugify(args.domain) else ():
+            score, match = relevance(query, negative, text.splitlines()[0])
+            if not score and not (args.intent == "change" and domain in domains):
+                continue
+            linked = path in superseded
+            result.append(dict(type="conversation", domain=domain, target=target, source=target,
+                               state="superseded" if linked else "rejected", description=negative,
+                               match=match or domain, score=(42 if linked else 84)+score,
+                               context=section_body(text, "## 用户解释的业务背景", "## Business Background Explained by the User")[:120]))
+        for block in revisions(text):
+            before = fld(block, "变更前", "Before")
+            if not before:
+                continue
+            name = fld(block, "名称", "Name")
+            previous_domain = fld(block, "原领域", "Previous domain", fld(block, "领域", "Domain", domain))
+            if args.domain and slugify(args.domain) != previous_domain:
+                continue
+            score, matched = relevance(query, before)
+            retired = fld(block, "动作", "Action") == "retired"
+            if not score and (retired or args.intent == "history"):
+                score, matched = relevance(query, name, aliases=fields(block, "原别名", "Previous alias"))
+            if not score:
+                continue
+            result.append(dict(type="conversation", name=name, target=target, source=target,
+                               domain=previous_domain, match=matched, score=85+score,
+                               state="retired" if retired else "superseded",
+                               description=before, effective=fld(block, "生效", "Effective"),
+                               replacement=fld(block, "变更后", "After")))
+    return result
+
+
+def plan_record_state(lines):
+    value = fld(lines, "计划状态", "Plan status")
+    return value if value in PLAN_STATUS_CHOICES else "unknown"
+
+
+def named_plans(layout, args, query):
+    """精确点名的计划优先于只共享部分词的规则。索引用于定位，状态必须回到原文。"""
+    folder = layout.plan_dir
+    index = folder / "PLAN-INDEX.md"
+    paths = set()
+    if index.is_file():
+        for line in read_text(index).splitlines():
+            cells = line.strip("|").split("|")
+            if len(cells) != 5 or not cells[3].strip() or cells[3].strip().casefold() not in query[0]:
+                continue
+            for ref in LINK_RE.findall(cells[4]):
+                paths.add(folder / ref)
+    else:
+        paths.update(record_paths(folder))
+    plans = []
+    for path in sorted(paths, key=record_order, reverse=True):
+        if not RECORD_FILE_RE.match(path.name) or not contained(path, folder) or not path.is_file():
+            continue
+        doc = read_text(path)
+        title = doc.partition("\n")[0].removeprefix("# ").strip()
+        if not title or title.casefold() not in query[0]:
+            continue
+        lines = doc.splitlines()
+        domain = fld(lines, "领域", "Domain", "general")
+        if args.domain and slugify(domain) != slugify(args.domain):
+            continue
+        target = relative(path, layout.fengwang_dir)
+        plans.append(dict(type="plan", name=title, domain=domain, state=plan_record_state(lines),
+                          description=section_body(doc, "## 用户目标", "## User Goal") or title,
+                          target=target, source=target, match=title, score=95))
+    return plans
+
+
+def historical_candidates(layout, args, query, history, current, diagnostics):
+    result = []
+    used = set()
+    # 沿革由当前条目直达旧版本。本次交付的任务与变更日志共用一个候选。
+    for e, target, score, state in history:
+        path = source_record(layout, target, layout.conversation_dir if e.is_fact else layout.task_dir)
+        if not path or path in used:
+            continue
+        used.add(path)
+        body = read_text(path)
+        reason = section_body(body, "## 用户真实业务诉求", "## Real Business Need",
+                              "## 用户解释的业务背景", "## Business Background Explained by the User")
+        result.append(dict(type="conversation" if e.is_fact else "task", name=e.name, target=target,
+                           source=target, description=reason or path.stem, state=state, domain=e.domain,
+                           score=round(score, 3), match=e.name))
+    if current and (args.intent != "history" or any(
+            row["state"] == "superseded" and row["name"].casefold() == query[0] for row in result)):
+        return result
+    memory_map = layout.fengwang_dir / "memory-map.md"
+    if live_file(memory_map):
+        rows = [row for row in parse_memory_map_rows(read_text(memory_map))
+                if row.record_type in ("plan", "task", "conversation", "changelog")
+                and (not args.domain or slugify(row.domain) == slugify(args.domain))]
+    else:
+        diagnostics.append(Diagnostic("warning", "index_fallback", "缺少路由表，已回退到记录目录",
+                                      fix="compact --reindex"))
+        rows = [MemoryRow(kind, "historical", "", path.stem, path.name, relative(path, layout.fengwang_dir),
+                          "", path.name[:10], "") for kind, folder in layout.record_dirs() for path in record_paths(folder)]
+    for score, row in score_memory_rows(args.query, rows):
+        if len(result) >= max(args.limit*2, 8):
+            break
+        match = query[1] & terms_for(row.keywords + " " + row.link_label + " " + row.domain)
+        if not match:
+            continue
+        path = source_record(layout, row.link_target)
+        if not path or path in used:
+            continue
+        doc = read_text(path)
+        lines = doc.splitlines()
+        domain = fld(lines, "领域", "Domain", row.domain)
+        if args.domain and slugify(domain) != slugify(args.domain):
+            continue
+        label = row.record_type
+        if label == "changelog":
+            task = fld(lines, "关联任务记录", "Task record").strip("`")
+            peer = (path.parent / task).resolve()
+            if task and peer.is_file() and contained(peer, layout.task_dir):
+                if peer in used:
+                    continue
+                path, label = peer, "task"
+                doc = read_text(path)
+        used.add(path)
+        state = "historical"
+        if label == "plan":
+            state = plan_record_state(lines)
+        detail = section_body(doc, "## 用户真实业务诉求", "## Real Business Need", "## 用户目标",
+                              "## User Goal", "## Summary", "## 变更概述", "## 用户解释的业务背景",
+                              "## Business Background Explained by the User")
+        target = relative(path, layout.fengwang_dir)
+        result.append(dict(type=label, domain=domain, state=state, target=target, source=target,
+                           score=round(min(58.0, score), 3), match=" ".join(sorted(match)[:6]),
+                           description=(detail or row.description)[:240]))
+    return result
+
+
+def retired_candidates(layout, args, query):
+    result = []
+    ctx = layout.context_dir
+    for path in md_files(ctx / "domains", "domain-*.md") + [ctx / PROJECT_FACTS_FILE]:
+        for line in read_text(path).splitlines():
+            m = re.match(r"^- ~~(.+?)~~", line)
+            links = LINK_RE.findall(line)
+            if not m or not links:
+                continue
+            aliases = re.findall(r" • (?:别名|Alias) ([^•]+)", line)
+            score, match = relevance(query, m.group(1), aliases=tuple(a.strip() for a in aliases))
+            if not score:
+                continue
+            source = (path.parent / links[0]).resolve()
+            if not source.is_file() or not contained(source, layout.memory_root):
+                continue
+            text = read_text(source)
+            domain = slugify(fld(text.splitlines(), "领域", "Domain", "general"))
+            for block in revisions(text):
+                if fld(block, "名称", "Name") == m.group(1):
+                    domain = fld(block, "领域", "Domain", domain)
+                    break
+            if args.domain and domain != slugify(args.domain):
+                continue
+            target = relative(source, layout.fengwang_dir)
+            result.append(dict(type="conversation" if path.name == PROJECT_FACTS_FILE else "task",
+                               name=m.group(1), target=target, source=target, description=m.group(1),
+                               score=80+score, match=match, domain=domain, state="retired"))
+    return result
+
+
+def change_context(layout, results, entries, domains):
+    if not domains:
+        return []
+    extra = []
+    existing = {(row.get("name"), row["target"]) for row in results}
+    for e in entries:
+        if not e.is_fact or e.domain not in domains or (e.name, relative(e.path, layout.fengwang_dir)) in existing:
+            continue
+        ref = source_record(layout, e.source, layout.conversation_dir)
+        if not ref or not owns_entry(e, ref):
+            continue
+        extra.append(dict(type="fact", name=e.name, domain=e.domain, state="related", source=e.source,
+                          target=relative(e.path, layout.fengwang_dir), line=e.line,
+                          description=e.value, score=57, match=e.domain))
+    risks = layout.context_dir / "debt-registry.md"
+    for n, line in enumerate(read_text(risks).splitlines(), 1):
+        parts = [p.strip().strip("`") for p in line.strip("|").split("|")]
+        if len(parts) != 5 or slugify(parts[1]) not in domains:
+            continue
+        refs = LINK_RE.findall(parts[4])
+        proof = (risks.parent / refs[0].split("#")[0]).resolve() if refs else None
+        source = relative(proof, layout.fengwang_dir) if (
+            proof and contained(proof, layout.project) and proof.is_file()) else ""
+        extra.append(dict(type="risk", domain=parts[1], target=relative(risks, layout.fengwang_dir), line=n,
+                          description=" · ".join(parts[2:]), score=78, match=parts[1], source=source,
+                          state="risk" if source else "uncertain"))
+    return extra
+
+
+def route_results(layout, args):
+    current = []
+    diagnostics = []
+    query = (args.query.casefold(), terms_for(args.query))
+    topics = {} if args.no_heat else safe_topics(layout)
+    if args.as_of:
+        results = as_of_candidates(layout, args, query)
+        add_uncertainty(results, args, diagnostics)
+    elif re.fullmatch(r"(?:请)?(?:继续|接着|继续我昨天的事|下一步|上次到哪了|continue|resume)[？?。 ]*",
+                      args.query.strip(), flags=re.I):
+        results = []
+        for key, (day, step) in handoff_items(layout).items():
+            if args.domain and key[0] != slugify(args.domain):
+                continue
+            heat = topics[key].weight(today()) if key in topics else 0
+            results.append(dict(target="handoff.md", type="handoff", domain=key[0], name=key[1],
+                                description=step, score=round(heat*100, 3), state="pending", updated=day))
+        if len(results) > 1:
+            diagnostics.append(Diagnostic("warning", "ambiguous_match", "有多个待办，请确认要继续哪一个"))
+    else:
+        current, history, entries = current_candidates(layout, args, query, topics)
+        plans = []
+        if args.intent == "current" and not any(r["name"].casefold() == query[0].strip() for r in current):
+            plans = named_plans(layout, args, query)
+            if plans:
+                current = [r for r in current if r["name"].casefold() in query[0]
+                           and not any(r["name"].casefold() in p["name"].casefold() for p in plans)]
+        add_uncertainty(current, args, diagnostics)
+        domains = {r["domain"] for r in current if r["state"] == "current" and r["score"] >= current[0]["score"]-8}
+        if args.domain:
+            domains.add(slugify(args.domain))
+        signals = conversation_candidates(layout, args, query, domains)
+        if args.intent == "current" and any(r["state"] in ("retired", "superseded")
+                                           and r["description"].casefold() in query[0] for r in signals):
+            # 旧入口和现行条目恰好共享“退款”等词，不足以证明入口仍可用。
+            current = [r for r in current if r["name"].casefold() in query[0]
+                       or r["description"].casefold() in query[0]]
+        results = current + signals
+        if args.intent == "history" or not any(r["name"].casefold() in query[0] for r in current):
+            retired = retired_candidates(layout, args, query)
+            if args.intent == "current" and any(r["name"].casefold() in query[0] for r in retired):
+                current = []
+                results = signals
+            results += retired
+        if args.intent == "change":
+            results += change_context(layout, results, entries, domains)
+        results += plans or historical_candidates(layout, args, query, history, current, diagnostics)
+    ordered = sorted(results, key=lambda x: -x["score"])
+    if args.intent == "history" and not args.as_of and current:
+        lead = current[0]
+        ordered.remove(lead)
+        ordered.insert(min(1, len(ordered)), lead)
+    deduped = []
+    seen, detailed = set(), set()
+    for r in ordered:
+        # 同一失效条目可能从版本和已废除段同时抵达。无名称的多条否决按各自正文保留。
+        key = (r["target"], r.get("name") or r["description"], r["state"], r.get("line"))
+        if key in seen or (r["state"] == "historical" and r["target"] in detailed):
+            continue
+        seen.add(key)
+        detailed.add(r["target"])
+        deduped.append(dict(rank=len(deduped)+1, **r))
+    return deduped, diagnostics
+
+
+def route_line(row):
+    loc = row["target"] + (f":{row['line']}" if "line" in row else "")
+    parts = [f"{row['rank']}. {loc}", f"{row['state']}/{row['type']}/{row['domain']}",
+             row.get("name", ""), row.get("scope", ""), row["description"], row.get("effective", "")]
+    if row.get("source") != row["target"]:
+        parts.append(row.get("source"))
+    if row.get("replacement"):
+        parts.append("→ "+row["replacement"])
+    if row.get("checks"):
+        parts += ["✓ "+item for item in row["checks"]]
+    if row.get("verify"):
+        parts.append("verify " + row["verify"])
+    if row.get("context"):
+        parts.append(row["context"])
+    if row.get("match"):
+        parts.append("match "+row["match"])
+    return " — ".join(filter(None, parts))
+
+
+def packed_route(args, rows, diagnostics, config):
+    """整个响应（包括换行）计费。先压缩描述，再减少候选，永不按字节切断 JSON。"""
+    budget = args.budget
+    limit = max(0, min(len(rows), args.limit))
+    count = len(rows)
+    encoded = lambda doc: json.dumps(doc, ensure_ascii=False, separators=(",", ":"))+"\n"
+    fits = lambda content: len(content.encode("utf-8")) <= budget
+    if args.format == "json":
+        doc = dict(command="fengwang", status=envelope_status(diagnostics),
+                   diagnostics=[d.to_dict() for d in diagnostics], query=args.query,
+                   intent=args.intent, results=[], truncated=count, budget_bytes=budget)
+        if args.as_of:
+            doc["as_of"] = args.as_of
+        if len(args.query.encode()) > budget//4:
+            doc["query"] = args.query.encode()[:budget//8].decode("utf-8", "ignore")+"…"
+            doc["query_truncated"] = True
+        if not fits(encoded(doc)):
+            doc["query"] = ""
+            doc["diagnostics"] = [{"code": d.code} for d in diagnostics[:1]]
+        if not fits(encoded(doc)):
+            for tiny in [dict(status=doc["status"], results=[], truncated=count), {"truncated":count}, {}]:
+                if fits(encoded(tiny)):
+                    return encoded(tiny)
+            return "{}"
+        for i, row in enumerate(rows[:limit]):
+            doc["truncated"] = count-i-1
+            doc["results"].append(row)
+            if fits(encoded(doc)):
+                continue
+            doc["results"].pop()
+            doc["truncated"] = count-i
+            if i == 0:
+                for fields_to_keep in (("rank", "type", "state", "target", "line", "source", "name", "domain", "score"),
+                                       ("state", "target", "line")):
+                    small = {k: row[k] for k in fields_to_keep if k in row}
+                    small["partial"] = True
+                    doc["results"] = [small]
+                    if fits(encoded(doc)):
+                        break
+                    doc["results"] = []
+            break
+        return encoded(doc)
+    en = is_en(config)
+    note = lambda n: (f"(truncated, {n} more)\n" if en else f"（已截断，另有 {n} 条匹配）\n") if n else ""
+    header = "FengWang · "+(args.as_of or args.intent)+"\n"
+    for d in diagnostics:
+        msg = f"[{d.code}] {d.message}\n"
+        if fits(header+msg+note(count)):
+            header += msg
+    if not rows:
+        message = ("No direct match. Verify evidence." if en else "未找到明确依据，请核实。")
+        answer = header+message+" "+fengwang_entry_rel(config)+"\n"
+        return answer if fits(answer) else (message+"\n" if fits(message+"\n") else "")
+    buf = header
+    for i, row in enumerate(rows[:limit]):
+        line = route_line(row)+"\n"
+        if not fits(buf+line+note(count-i-1)):
+            if i == 0:
+                short = f"1. {row['target']} {row['state']}\n"
+                if fits(buf+short+note(count)):
+                    buf += short
+            break
+        buf += line
+    else:
+        i = limit
+    msg = note(count-i)
+    return buf+msg if fits(buf+msg) else (msg if fits(msg) else "")
+
+
 def fengwang_query(project: Path, args: argparse.Namespace) -> int:
     config = load_config(project)
     layout = resolve_layout(project, config)
-    memory_map = layout.fengwang_dir / "memory-map.md"
-    if not memory_map.exists():
-        diag = Diagnostic(
-            severity="error",
-            code="missing_required_file",
-            message=f"Missing {memory_map.relative_to(project)}",
-            target=str(memory_map.relative_to(project)),
-            fix="运行 `fengchao.py init` 初始化记忆脚手架",
-        )
-        return emit_envelope("fengwang", [diag], fmt=args.format)
-
-    rows = parse_memory_map_rows(read_text(memory_map))
-    scored = score_memory_rows(args.query, rows)[: args.limit]
-
-    results = []
-    for idx, (score, row) in enumerate(scored, start=1):
-        results.append(
-            {
-                "rank": idx,
-                "target": row.link_target or row.link_label,
-                "type": row.record_type,
-                "domain": row.domain,
-                "description": row.description,
-                "score": round(score, 3),
-            }
-        )
-
-    # C1 预算管制：输出限制在字节预算内，超限截断并明示
-    budget = max(args.budget, 256)
-    header = "FengWang suggested context（先读前 3 条）:"
-    lines: "list[str]" = []
-    used = len(header.encode("utf-8"))
-    shown = 0
-    for item in results:
-        line = f"{item['rank']}. {item['target']} — {item['type']}/{item['domain']} — {item['description']}"
-        line_bytes = len(line.encode("utf-8")) + 1
-        if used + line_bytes > budget:
-            break
-        lines.append(line)
-        used += line_bytes
-        shown += 1
-    truncated = len(results) - shown
-
-    if args.format == "json":
-        payload = {
-            "query": args.query,
-            "results": results[:shown],
-            "truncated": truncated,
-            "budget_bytes": budget,
-        }
-        return emit_envelope("fengwang", [], fmt="json", payload=payload)
-
-    print(header)
-    for line in lines:
-        print(line)
-    if truncated > 0:
-        print(f"(已截断：还有 {truncated} 条低分匹配，请细化查询词)")
-    if not results:
-        print(f"No direct match. Read {fengwang_entry_rel(config)} and business-context/CONTEXT-INDEX.md first.")
+    if not (live_file(layout.fengwang_dir / "memory-map.md") or layout.context_dir.exists()):
+        return emit_envelope("fengwang", [Diagnostic("error", "missing_required_file",
+                             "缺少蜂巢记忆，请先确认项目路径")], fmt=args.format)
+    if args.budget < 2 or args.limit < 1 or not args.query.strip():
+        raise MemoryProblem("invalid_memory_input", "查询不能为空，--budget 至少 2，--limit 至少 1")
+    rows, diagnostics = route_results(layout, args)
+    sys.stdout.write(packed_route(args, rows, diagnostics, config))
     return EXIT_OK
 
 
@@ -3077,7 +4815,11 @@ def resolve_hook_project(cwd: Path) -> Path:
 
 def cli_invocation(project: Path) -> str:
     """给 AI 抄写的 CLI 调用前缀：绝对路径带引号，任意 cwd 下可执行（F-005）。"""
-    return f'python3 "{project / CLI_RELATIVE}"'
+    script = project / "skills/fengchao-business-memory/scripts/fengchao.py"
+    if script != Path(__file__).resolve():
+        script = project / CLI_RELATIVE
+    escaped = re.sub(r'(["\\$`])', r"\\\1", str(script))
+    return f'python3 "{escaped}"'
 
 
 def maintain_skeleton(project: Path, config: ProjectConfig) -> str:
@@ -3100,58 +4842,47 @@ def hook_project(project: Path, args: argparse.Namespace) -> int:
     if not config.enabled:
         return EXIT_OK
 
-    if args.event == "session-start":
-        entry = fengwang_entry_rel(config)
-        mmap = memory_map_rel(config)
-        if is_en(config):
-            context = (
-                f"This project uses FengChao business memory. Read `{entry}` first and route "
-                f"the smallest necessary context via `{mmap}` (read the top 3 results first). "
-                f"After real development delivery run `{cli_invocation(project)} maintain ...`."
-            )
-        else:
-            context = (
-                f"本项目启用 FengChao 业务记忆：先读 `{entry}`，按 `{mmap}` 路由最小必要上下文"
-                f"（先读前 3 条）。真实开发交付后运行 `{cli_invocation(project)} maintain ...` 维护记忆。"
-            )
-        print(
-            json.dumps(
-                {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}},
-                ensure_ascii=False,
-            )
-        )
-        return EXIT_OK
-
-    # stop-gate
-    if config.hook_mode == "off":
-        return EXIT_OK
     payload = read_hook_payload()
-    if payload.get("stop_hook_active"):
+    if not isinstance(payload, dict):
         return EXIT_OK
-    layout = resolve_layout(project, config)
-    if not project_change_paths(project, config):
+    raw = str(payload.get("session_id") or "unknown")
+    session = raw if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", raw) else digest(raw.encode())[:20]
+    if args.event == "session-start":
+        if config.hook_mode != "off":
+            capture_session(project, config, session)
+        entry = fengwang_entry_rel(config)
+        cli = cli_invocation(project)
+        if is_en(config):
+            context = (f"FengChao project memory. Read `{entry}`, use `{cli} fengwang --query ...` "
+                       "and open only relevant sources. Check --intent change before edits. "
+                       f"After a real delivery run `{cli} maintain ... --changed-file ...`.")
+        else:
+            context = (f"按 `{entry}` 接手项目。先用 `{cli} fengwang --query ...` 检索，按需展开前 3 条来源。"
+                       f"修改前加 --intent change，真实交付后用 `{cli} maintain ... --changed-file ...` 维护记忆。")
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}},
+                         ensure_ascii=False))
         return EXIT_OK
-    if list(layout.changelog_dir.glob(f"{today()}_*.md")):
+    if config.hook_mode == "off" or payload.get("stop_hook_active"):
         return EXIT_OK
-    # 会话级防重：同一 session 最多提醒一次（B1 防打扰设计）
-    session_id = slugify(str(payload.get("session_id") or "unknown"))[:64]
-    marker = project / ".fengchao" / "tmp" / f"stop-gate-{session_id}"
-    if marker.exists():
+    state = delivery_state(project, config, session=session, timeout=.32)
+    if state["state"] != "uncovered":
         return EXIT_OK
-    write_text(marker, today())
-
-    skeleton = maintain_skeleton(project, config)
+    try:
+        marker = local_path(project, "stop-gate-"+session)
+        if read_text(marker).strip() == state["stamp"]:
+            return EXIT_OK
+        atomic_bytes(marker, state["stamp"].encode())
+    except (OSError, GitUnknown):
+        return EXIT_OK
+    names = ", ".join(state["missing"][:6])[:500]
+    message = (f"FengChao found changes without matching delivery records ({names}). "
+               "After a real delivery, run maintain with --changed-file per path." if is_en(config)
+               else f"FengChao 检测到本次变化缺少对应记录（{names}）。真实交付后用 --changed-file 逐个列出文件。")
+    message += "\n" + maintain_skeleton(project, config)
     if config.hook_mode == "strict":
-        reason = (
-            "FengChao stop-gate：检测到项目 git 变更，但当天没有 changelog 记录。"
-            "请先完成记忆维护再结束回复（讨论/只读会话可忽略并说明）：\n" + skeleton
-        )
-        print(json.dumps({"decision": "block", "reason": reason}, ensure_ascii=False))
-        return EXIT_OK
-    print(
-        "FengChao 提醒：本会话存在项目变更但当天无 changelog 记录。"
-        "如果确有真实交付，请运行：\n" + skeleton
-    )
+        print(json.dumps({"decision": "block", "reason": message}, ensure_ascii=False))
+    else:
+        print(message)
     return EXIT_OK
 
 
@@ -3164,7 +4895,7 @@ def install_git_hook_project(project: Path, args: argparse.Namespace) -> int:
     hook_path = git_dir / "hooks" / "pre-commit"
     block = (
         f"{SHELL_MARKER_START}\n"
-        f"python3 {CLI_RELATIVE} check --warn --require-records-for-git-changes\n"
+        f"python3 {CLI_RELATIVE} check --warn --staged\n"
         f"{SHELL_MARKER_END}\n"
     )
     if args.remove:
@@ -3210,43 +4941,49 @@ def archive_project(project: Path, args: argparse.Namespace) -> int:
         print(f"--before 需要 YYYY-MM-DD 格式，收到：{args.before}", file=sys.stderr)
         return EXIT_USAGE
 
-    moved: "list[tuple[str, str]]" = []
+    moved = {}
     for _, directory in layout.record_dirs():
-        if not directory.exists():
-            continue
-        for record in sorted(directory.glob("*.md")):
+        for record in md_files(directory):
             match = RECORD_FILE_RE.match(record.name)
             if not match or match.group(1) >= args.before:
                 continue
-            archive_dir = directory / "archive"
-            ensure_dir(archive_dir)
-            # 归档文件深一层：相对链接补一级
-            # 注意：这里是"前缀追加"（文件下移一层，所有 ../ 统一加深一级），对指向记忆
-            # 内部与记忆根之外的链接都保真，与 migrate 的"剥除 ../"（仅内部目标合法，
-            # 见 F-003）不同构——不要当成同类 bug 改掉。
-            text = read_text(record).replace("](../", "](../../")
-            write_text(archive_dir / record.name, text)
-            record.unlink()
-            moved.append((directory.name, record.name))
-
+            dest = directory / "archive" / record.name
+            if dest.exists():
+                raise MemoryProblem("write_conflict", f"归档中已有同名记录 {record.name}")
+            moved[record] = dest
     if not moved:
         print(f"没有早于 {args.before} 的记录需要归档")
         return EXIT_OK
 
-    # 改写索引、memory-map 与其他记录中指向已归档记录的链接（链接不断，check 仍通过）
-    for markdown_file in memory_markdown_files(layout):
-        text = read_text(markdown_file)
-        original = text
-        for dirname, fname in moved:
-            text = text.replace(f"{dirname}/{fname}", f"{dirname}/archive/{fname}")
-            if markdown_file.parent.name == dirname:
-                text = text.replace(f"]({fname})", f"](archive/{fname})")
-        if text != original:
-            write_text(markdown_file, text)
+    # 一次性解析旧目标，再按双方的新目录生成路径。包含同目录、跨目录、分批归档。
+    for old in memory_markdown_files(layout):
+        new = moved.get(old, old)
+        original = read_text(old)
 
+        def relocate(match):
+            raw = match.group(1)
+            ref, marker, anchor = raw.partition("#")
+            if not ref or ref.startswith(("<", "/")) or "://" in ref:
+                return match.group(0)
+            target = (old.parent / ref).resolve()
+            if old == new and target not in moved:
+                return match.group(0)
+            value = relative(moved.get(target, target), new.parent) + marker + anchor
+            i, j = match.start(1)-match.start(), match.end(1)-match.start()
+            return match.group(0)[:i] + value + match.group(0)[j:]
+
+        body = LINK_RE.sub(relocate, original)
+        body = re.sub(r"(?m)^- \*\*(?:关联任务记录|关联变更记录|关联 changelog|Changelog|Task record)\*\*：`([^`]+)`",
+                      relocate, body)
+        if new != old or body != original:
+            write_text(new, body)
+        if new != old:
+            _pending.get().put(old, None)
+    if live_file(layout.conversation_dir / "lookup.md"):
+        sync_signals(layout)
     print(f"archived {len(moved)} records (before {args.before})")
-    for dirname, fname in moved:
-        print(f"  {dirname}/{fname} -> {dirname}/archive/{fname}")
+    for old, new in moved.items():
+        print(f"  {relative(old, layout.memory_root)} -> {relative(new, layout.memory_root)}")
     diagnostics = link_error_diagnostics(project, layout)
     return emit_envelope("archive", diagnostics, fmt="text", ok_message="FengChao check passed")
 
@@ -3261,16 +4998,30 @@ def compact_project(project: Path, args: argparse.Namespace) -> int:
     config = load_config(project)
     layout = resolve_layout(project, config)
     memory_map = layout.fengwang_dir / "memory-map.md"
-    if not memory_map.exists():
+    if not live_file(memory_map):
         print(f"Missing {memory_map.relative_to(project)}", file=sys.stderr)
         return EXIT_FAILURE
-    rows = parse_memory_map_rows(read_text(memory_map))
-    seen: "set[tuple[str, str]]" = set()
-    active: "list[MemoryRow]" = []
-    archived: "list[MemoryRow]" = []
+    original = read_text(memory_map)
+    seen = set()
     duplicates = 0
-    for row in rows:
-        key = (row.record_type, row.link_target or row.link_label)
+    active, archived, keep = [], [], []
+    heading = "## Archived Records" if is_en(config) else "## 已归档记录"
+    template = memory_map_template(config).splitlines()
+    header = next((template[i-1:i+1] for i, l in enumerate(template)
+                   if l.startswith("|") and not l.strip("|-: ")), [])
+    # 仅移动已识别的记录行。自定义表格、正文、外部链接原样保留。
+    slot = None
+    for line in original.splitlines(keepends=True):
+        rows = parse_memory_map_rows(line)
+        if not rows or not rows[0].link_target or rows[0].record_type not in (
+                "context", "fact", "task", "changelog", "plan", "conversation"):
+            keep.append(line)
+            continue
+        row = rows[0]
+        if "://" in row.link_target:
+            keep.append(line)
+            continue
+        key = (row.record_type, row.link_target)
         if key in seen:
             duplicates += 1
             continue
@@ -3279,33 +5030,27 @@ def compact_project(project: Path, args: argparse.Namespace) -> int:
             archived.append(row)
         else:
             active.append(row)
-
-    type_order = {"context": 0, "task": 1, "changelog": 2, "plan": 3, "conversation": 4}
-
-    def sort_key(row: MemoryRow):
-        # 无日期的（索引入口行）排最前，其余按日期倒序
-        return (type_order.get(row.record_type, 9), 0 if not row.date else 1, row.date and "".join(chr(255 - ord(c)) for c in row.date))
-
-    active.sort(key=sort_key)
-    archived.sort(key=sort_key)
-
-    # 表头取自模板（标题 + 引言 + 表头 + 分隔行）
-    template_lines = memory_map_template(config).splitlines()
-    header_lines: "list[str]" = []
-    for line in template_lines:
-        header_lines.append(line)
-        if set(line.strip().strip("|").replace("|", "")) <= set("-: ") and line.strip().startswith("|"):
-            break
-    en = is_en(config)
-    parts = header_lines + [serialize_memory_row(row) for row in active]
+        if slot is None:
+            slot = len(keep)
+    if slot is None:
+        slot = len(keep)
+    if header and heading+"\n" in keep:
+        pos = keep.index(heading+"\n")
+        if [l.rstrip() for l in keep[pos+1:pos+4]] == ["", *header]:
+            del keep[pos:pos+4]
+            if pos < slot:
+                slot -= 4
+    for group in (active, archived):
+        group.sort(key=lambda row: (row.date, row.link_target), reverse=True)
+        group.sort(key=lambda row: (row.record_type not in ("context", "fact"), row.record_type))
+    keep[slot:slot] = [row.raw+"\n" for row in active]
+    body = "".join(keep)
     if archived:
-        parts.append("")
-        parts.append("## Archived Records" if en else "## 已归档记录")
-        parts.append("")
-        # 归档段沿用同一张表头（取模板表头最后两行）
-        parts.extend(header_lines[-2:])
-        parts.extend(serialize_memory_row(row) for row in archived)
-    write_text(memory_map, "\n".join(parts) + "\n")
+        body = body.rstrip("\n")+"\n\n"+"\n".join([heading, "", *header, *(row.raw for row in archived)])+"\n"
+    write_text(memory_map, body)
+    if args.format == "json":
+        return emit_envelope("compact", [], fmt="json", payload={
+            "active": len(active), "archived": len(archived), "duplicates": duplicates})
     print(
         f"memory-map rebuilt: {len(active)} active rows, {len(archived)} archived rows, "
         f"{duplicates} duplicates removed"
@@ -3322,7 +5067,7 @@ def plan_status_project(project: Path, args: argparse.Namespace) -> int:
     layout = resolve_layout(project, config)
     candidates = [project / args.record, layout.memory_root / args.record, layout.plan_dir / Path(args.record).name]
     plan_path = next((p for p in candidates if p.is_file()), None)
-    if plan_path is None:
+    if plan_path is None or not contained(plan_path, layout.plan_dir) or not RECORD_FILE_RE.match(plan_path.name):
         print(f"找不到 plan 记录：{args.record}", file=sys.stderr)
         return EXIT_FAILURE
 
@@ -3334,14 +5079,33 @@ def plan_status_project(project: Path, args: argparse.Namespace) -> int:
         count=1,
     )
     if args.link:
-        link_candidates = [project / args.link, layout.memory_root / args.link]
-        link_path = next((p for p in link_candidates if p.is_file()), None)
-        if link_path is None:
-            print(f"--link 指向的记录不存在：{args.link}", file=sys.stderr)
-            return EXIT_FAILURE
-        rel = os.path.relpath(link_path, plan_path.parent)
-        for placeholder in ("- task-records：待落地后补充", "- task-records：to fill in after landing"):
-            text = text.replace(placeholder, f"- task-records：[{link_path.name}]({rel})")
+        sources = {"task-records": [], "changelog": []}
+        for link in args.link:
+            link_path = next((p for p in (project/link, layout.memory_root/link) if p.is_file()), None)
+            if link_path is None or not RECORD_FILE_RE.match(link_path.name):
+                raise MemoryProblem("invalid_source", f"--link 缺少对应记录 {link}")
+            if contained(link_path, layout.task_dir):
+                sources["task-records"].append(link_path)
+                peer = fld(read_text(link_path).splitlines(), "关联 changelog", "Changelog").strip("`")
+                log = (link_path.parent/peer).resolve()
+                if peer and log.is_file() and contained(log, layout.changelog_dir):
+                    sources["changelog"].append(log)
+            elif contained(link_path, layout.changelog_dir):
+                sources["changelog"].append(link_path)
+            else:
+                raise MemoryProblem("invalid_source", f"--link 只接受任务或交付日志 {link}")
+        for key, paths in sources.items():
+            if not paths:
+                continue
+            def add_refs(m):
+                original = m.group(1)
+                labels = [] if original in ("待落地后补充", "to fill in after landing") else [original]
+                for path in dict.fromkeys(paths):
+                    ref = relative(path, plan_path.parent)
+                    if ref not in LINK_RE.findall(original):
+                        labels.append(f"[{path.name}]({ref})")
+                return f"- {key}："+"、".join(labels)
+            text = re.sub(r"(?m)^- "+re.escape(key)+r"：(.*)$", add_refs, text, count=1)
     write_text(plan_path, text)
 
     # 同步 PLAN-INDEX 与 memory-map 中该记录行的状态列
@@ -3364,7 +5128,7 @@ def plan_status_project(project: Path, args: argparse.Namespace) -> int:
                     lines[idx] = "| " + " | ".join(cells) + " |"
         write_text(memory_map, "\n".join(lines) + "\n")
 
-    print(f"plan {plan_path.name} -> {args.status}" + (f" (linked {args.link})" if args.link else ""))
+    print(f"plan {plan_path.name} -> {args.status}" + (f" (linked {len(args.link)})" if args.link else ""))
     return EXIT_OK
 
 
@@ -3373,6 +5137,106 @@ def plan_status_project(project: Path, args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------------------
 
 INDEX_FILE_NAMES = ("TASK-INDEX.md", "CHANGELOG-INDEX.md", "PLAN-INDEX.md", "CONVERSATION-INDEX.md")
+
+
+def workflow_coverage(layout, diagnostics):
+    path = layout.context_dir / "coverage.md"
+    total, verified = 0, 0
+    for number, line in enumerate(read_text(path).splitlines(), 1):
+        if not line.startswith("|"):
+            continue
+        cells = [x.strip() for x in line.strip("|").split("|")]
+        if cells[0] in ("流程", "Workflow") or not cells[0].strip("-: "):
+            continue
+        total += 1
+        complete = (len(cells) == 8 and cells[-1].lower() in ("verified", "已核实") and all(
+            x.lower() not in ("", "?", "？", "待核实", "待补充", "unknown") for x in cells[:-1]))
+        refs = LINK_RE.findall(cells[-2]) if complete else []
+        if complete and refs and all(contained(path.parent/ref.split("#")[0], layout.project)
+                                    and (path.parent/ref.split("#")[0]).is_file() for ref in refs):
+            verified += 1
+        else:
+            diagnostics.append(Diagnostic("warning", "incomplete_coverage", f"流程待核实 {cells[0]}",
+                                          f"{relative(path, layout.project)}:{number}",
+                                          "按清单逐项核实适用条件、例外、结果与项目内依据，保留冲突"))
+    return dict(state="unknown" if not total else "verified" if verified == total else "partial",
+                declared=total, verified=verified)
+
+
+def memory_quality(layout):
+    """纯诊断。统计缺失与可验证的关联，不从格式推断业务为真。"""
+    diagnostics = []
+    coverage = workflow_coverage(layout, diagnostics)
+    ctx = layout.context_dir
+    nav = ctx / "CONTEXT-INDEX.md"
+    nav_text = read_text(nav)
+    terms = set(LINK_RE.findall(nav_text))
+    mmap = layout.fengwang_dir / "memory-map.md"
+    mapped = set(LINK_RE.findall(read_text(mmap)))
+    entries = active_entries(layout)
+
+    def warn(code, path, message, fix, line=0):
+        target = relative(path, layout.project) + (f":{line}" if line else "")
+        diagnostics.append(Diagnostic("warning", code, message, target, fix))
+
+    if entries:
+        for zh, en, kind in (("项目定位", "Project Positioning", "positioning"),
+                             ("关键业务链路", "Key Business Flows", "workflow")):
+            value = section_body(nav_text, "## "+zh, "## "+en)
+            if (not value or value.startswith(("待补充", "To fill in"))) and not any(
+                    e.is_fact and e.kind == kind for e in entries):
+                warn("empty_context", nav, f"{zh}仍为空", f"请用户核对后登记 --fact-kind {kind}")
+    names = {}
+    missing_paths = set()
+    for e in entries:
+        if (relative(e.path, ctx) not in terms or relative(e.path, mmap.parent) not in mapped
+                or e.name not in nav_text):
+            if e.path not in missing_paths:
+                warn("index_gap", e.path, f"{e.domain} 缺少条目导航", "compact --reindex 预览", e.line)
+                missing_paths.add(e.path)
+        if not e.is_fact and e.scenario.strip() in ("", "待补充", "to fill in"):
+            warn("incomplete_evidence", e.path, f"{e.name} 缺适用场景", "下次交付时说明可观察场景", e.line)
+        if e.is_fact and e.kind in ("path", "file", "entry-file", "entry-point", "文件"):
+            ref = e.value.strip("` ").split("#", 1)[0]
+            if e.kind == "entry-point" and (not Path(ref).suffix or " " in ref or "://" in ref):
+                continue
+            path = layout.project / ref
+            if not contained(path, layout.project) or not path.exists():
+                warn("stale_anchor", e.path, f"无法确认项目内入口 {e.name}", "人工核对路径，未探测外部服务", e.line)
+        group = names.setdefault((e.domain, e.is_fact), [])
+        similar = difflib.get_close_matches(e.name, group, n=1, cutoff=.86)
+        if similar and similar[0] != e.name:
+            warn("possible_duplicate", e.path, f"疑似同义 {e.name} / {similar[0]}",
+                 "人工核实范围与例外，勿自动合并", e.line)
+        group.append(e.name)
+    for (kind, directory), name in zip(layout.record_dirs(), INDEX_FILE_NAMES):
+        targets = set(LINK_RE.findall(read_text(directory / name)))
+        for record in record_paths(directory):
+            if relative(record, directory) not in targets or relative(record, mmap.parent) not in mapped:
+                warn("index_gap", record, "导航或记录索引缺行", "compact --reindex 预览")
+            if kind != "task":
+                continue
+            doc = read_text(record)
+            if fld(doc.splitlines(), "交付档位", "Tier") == "lite":
+                continue
+            for zh, en in (("实现证据", "Evidence"), ("验证结果", "Validation")):
+                if not section_items(doc, "## "+zh, "## "+en):
+                    warn("incomplete_evidence", record, f"{record.name} 缺{zh}",
+                         "保留原记录，找到依据后由新的交付或澄清记录补充")
+    impact = ctx / "impact-matrix.md"
+    for n, line in enumerate(read_text(impact).splitlines(), 1):
+        manual = line.startswith("|") and not line.startswith(("| 如果变更", "| If changed", "| 待补充", "| To fill in"))
+        if (manual and line.strip("|-: ")) or (line.startswith("- [") and "→" in line):
+            refs = LINK_RE.findall(line)
+            if not refs or ("→" in line and len(refs) < 2):
+                warn("missing_impact_source", impact, "影响检查缺少来源", "核对依据后追加可定位的链接", n)
+    try:
+        read_topics(layout)
+    except MemoryProblem as problem:
+        diagnostics.append(problem.diag)
+    if (durable_state(layout.project)/"pending").exists():
+        diagnostics.append(Diagnostic("error", "recovery_required", "未完成的写入", fix="compact --recover"))
+    return diagnostics, coverage
 
 
 def doctor_project(project: Path, args: argparse.Namespace) -> int:
@@ -3488,9 +5352,12 @@ def doctor_project(project: Path, args: argparse.Namespace) -> int:
                     )
                 )
 
+    quality, coverage = memory_quality(layout)
+    diagnostics.extend(quality)
     # doctor 只建议不失败（红线 8：业务判断留给人）
     ok_message = "doctor: 未发现问题" if not diagnostics else ""
-    return emit_envelope("doctor", diagnostics, fmt=args.format, ok_message=ok_message, warn_mode=True)
+    return emit_envelope("doctor", diagnostics, fmt=args.format, ok_message=ok_message, warn_mode=True,
+                         payload={"coverage": coverage})
 
 
 def migrate_project(project: Path, args: argparse.Namespace) -> int:
@@ -3501,7 +5368,7 @@ def migrate_project(project: Path, args: argparse.Namespace) -> int:
         print("已是单一记忆根布局，无需迁移")
         return EXIT_OK
     root_name = args.memory_root or DEFAULT_MEMORY_ROOT
-    root = project / root_name
+    root = resolved_subdir(project, root_name)
     if root.exists():
         print(f"目标记忆根已存在：{root_name}/，请先处理后重试", file=sys.stderr)
         return EXIT_FAILURE
@@ -3520,7 +5387,7 @@ def migrate_project(project: Path, args: argparse.Namespace) -> int:
             shutil.move(str(source), str(root / dir_name))
             moved.append(f"{dir_name}/ -> {root_name}/{dir_name}/")
     fengwang_src = project / config.fengwang_dir
-    for fname in ("FENGWANG.md", "memory-map.md"):
+    for fname in ("FENGWANG.md", "memory-map.md", "hotspots.md", "handoff.md"):
         source = fengwang_src / fname
         if source.exists():
             shutil.move(str(source), str(root / fname))
@@ -3677,6 +5544,7 @@ def generate_exported_templates() -> "dict[str, str]":
         "templates/context/project-facts.md": GENERATED_HEADER_MD + project_facts_template(config, date),
         "templates/context/impact-matrix.md": GENERATED_HEADER_MD + impact_matrix_template(config),
         "templates/context/debt-registry.md": GENERATED_HEADER_MD + debt_registry_template(config),
+        "templates/context/coverage.md": GENERATED_HEADER_MD + coverage_template(config),
         "templates/task-records/TASK-INDEX.md": GENERATED_HEADER_MD + task_index_template(config, date),
         "templates/task-records/task-record.md": GENERATED_HEADER_MD
         + task_record_content(config, task_args, "<changelog文件名>.md", timestamp),
@@ -3742,7 +5610,7 @@ def build_parser() -> argparse.ArgumentParser:
     init.add_argument("--language", choices=["zh-CN", "en"], default="zh-CN")
     init.set_defaults(func=init_project)
 
-    maintain = subparsers.add_parser("maintain", help="Create records after real development delivery.")
+    maintain = subparsers.add_parser("maintain", help="Record a real delivery, including non-code outcomes.")
     maintain.add_argument("--title", required=True)
     maintain.add_argument("--summary", required=True)
     maintain.add_argument("--implementation", required=True)
@@ -3760,6 +5628,7 @@ def build_parser() -> argparse.ArgumentParser:
     maintain.add_argument("--validation", action="append")
     maintain.add_argument("--from-plan", action="append")
     maintain.add_argument("--from-conversation", action="append")
+    maintain.add_argument("--impact-check", action="append", default=[], help="改动时需核对的依赖与原因")
     add_format_argument(maintain)
     maintain.set_defaults(func=maintain_project)
 
@@ -3806,13 +5675,37 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="名称",
         help="废除一条已失效的现行事实（可重复）",
     )
+    conversation.add_argument("--supersedes", action="append", default=[], help="明确替代的否决记录，可重复")
     add_format_argument(conversation)
+    for writer in (conversation, maintain):
+        writer.add_argument("--effective", default=None, help="业务生效日 YYYY-MM-DD，默认记录日")
+        writer.add_argument("--scope", default="", help="适用范围或例外条件")
+        writer.add_argument("--correction", action="store_true", help="纠正记录，而非规则变化")
+        writer.add_argument("--alias", action="append", default=[])
+    hotspot = subparsers.add_parser("hotspot", help="Show shared topics or register a user-led event.")
+    hotspot.add_argument("--domain", default="")
+    hotspot.add_argument("--limit", type=int, default=10)
+    handoff = hotspot.add_mutually_exclusive_group()
+    handoff.add_argument("--next", dest="next_step", help="已确认的下一步")
+    handoff.add_argument("--done", action="store_true", help="完成交接并清除下一步")
+    add_format_argument(hotspot)
+    hotspot.set_defaults(func=hotspot_project)
+    for writer in (conversation, maintain, hotspot):
+        writer.add_argument("--topic", default="", help="稳定主题名，不传原始问句或身份")
+        writer.add_argument("--event", default="", help="同一用户任务的非敏感去重键")
+        writer.add_argument("--no-heat", action="store_true", help="本次不更新热点")
     conversation.set_defaults(func=conversation_project)
 
     fengwang = subparsers.add_parser("fengwang", help="Route a user request to relevant memory files.")
     fengwang.add_argument("--query", required=True)
     fengwang.add_argument("--limit", type=int, default=12)
     fengwang.add_argument("--budget", type=int, default=DEFAULT_ROUTE_BUDGET_BYTES, help="输出字节预算")
+    fengwang.add_argument("--intent", choices=("current", "change", "history"), default="current")
+    fengwang.add_argument("--domain", default="", help="只在此领域查找")
+    fengwang.add_argument("--scope", default="", help="优先读取指定范围，保留通用规则")
+    fengwang.add_argument("--focus", default="", help="仅本次查询的关注点，不写入项目")
+    fengwang.add_argument("--no-heat", action="store_true")
+    fengwang.add_argument("--as-of", help="回溯业务生效日 YYYY-MM-DD")
     add_format_argument(fengwang)
     fengwang.set_defaults(func=fengwang_query)
 
@@ -3822,8 +5715,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     check = subparsers.add_parser("check", help="Validate FengChao artifacts and links.")
     check.add_argument("--require-records-for-git-changes", action="store_true")
-    check.add_argument("--strict", action="store_true", help="现行为 + 要求 git 变更当天有 changelog（供 CI/hook strict）")
+    check.add_argument("--strict", action="store_true", help="核对工作区交付文件与本次内容")
     check.add_argument("--warn", action="store_true", help="只打印问题，退出码恒为 0")
+    review = check.add_mutually_exclusive_group()
+    review.add_argument("--staged", action="store_true", help="只检查暂存区的交付记录覆盖")
+    review.add_argument("--base", help="检查指定版本与 HEAD 的提交范围")
     add_format_argument(check)
     check.set_defaults(func=check_project)
 
@@ -3859,12 +5755,18 @@ def build_parser() -> argparse.ArgumentParser:
     archive.set_defaults(func=archive_project)
 
     compact = subparsers.add_parser("compact", help="Rebuild memory-map: dedupe, reorder, fold archived rows.")
+    action = compact.add_mutually_exclusive_group()
+    action.add_argument("--reindex", action="store_true")
+    action.add_argument("--recover", action="store_true", help="检查中断写入并预览恢复")
+    action.add_argument("--restore", metavar="BACKUP", help="按备份清单回退派生索引")
+    compact.add_argument("--apply", action="store_true", help="确认执行预览的索引或恢复操作")
+    add_format_argument(compact)
     compact.set_defaults(func=compact_project)
 
     plan_status = subparsers.add_parser("plan-status", help="Update a plan record's status and landing links.")
     plan_status.add_argument("record", help="plan 记录路径（相对项目根或记忆根）")
     plan_status.add_argument("--status", required=True, choices=list(PLAN_STATUS_CHOICES))
-    plan_status.add_argument("--link", default="", help="落地后的 task-record 路径")
+    plan_status.add_argument("--link", action="append", default=[], help="落地后的任务或日志，可重复")
     plan_status.set_defaults(func=plan_status_project)
 
     doctor = subparsers.add_parser("doctor", help="Deep health check: legacy layout, orphans, dead rows.")
@@ -3883,15 +5785,125 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: "list[str] | None" = None) -> int:
-    parser = build_parser()
-    args = parser.parse_args(argv)
-    project = Path(os.getcwd()).resolve()
+def check_write_arguments(args):
+    for key in ("domain", "title", "rule_name", "business_change", "scope", "scenario", "topic",
+                "next_step", "fact_kind", "alias", "impact_check", "retire_fact", "rejected"):
+        value = getattr(args, key, None)
+        if value:
+            for part in value if isinstance(value, list) else [value]:
+                one_line(part, key)
+            if isinstance(value, str):
+                setattr(args, key, value.strip())
+    if hasattr(args, "effective"):
+        args.original_effective = args.effective
+        args.effective = args.effective or today()
+        if dt.date.fromisoformat(args.effective).isoformat() != args.effective or args.effective > today():
+            raise MemoryProblem("invalid_memory_input", "生效日须为 YYYY-MM-DD，未来提案请用 plan")
+    if getattr(args, "impact_check", []) and not args.business_change:
+        raise MemoryProblem("invalid_memory_input", "影响检查需与现行规则一同提交")
+
+
+def recovery_project(tx, args):
+    name = "pending" if args.recover else args.restore
+    if not args.recover and not re.fullmatch(r"backup-[0-9a-f]{12}", name):
+        raise MemoryProblem("invalid_memory_input", "请传入 --reindex --apply 返回的备份编号")
+    journal = tx.tmp / name
+    if not (contained(tx.tmp, tx.layout.project) and journal.is_dir() and not journal.is_symlink()):
+        raise MemoryProblem("recovery_required", "未找到可用恢复清单")
+    if args.recover and not (journal / "owner").is_file():
+        raise MemoryProblem("recovery_required", "恢复目录缺少写入进程记录，请保留现场并人工核对")
+    if args.recover and (journal / "owner").exists():
+        pid = int((journal / "owner").read_text(encoding="ascii"))
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            pass
+        else:
+            raise MemoryProblem("write_conflict", "另一个写入进程尚未结束")
+    if args.recover and not (journal / "manifest.json").exists():
+        paths = []  # 首次写入前才可能没有清单
+    else:
+        paths = tx.restore(journal, args.apply, interrupted=args.recover)
+    if args.apply:
+        shutil.rmtree(journal)
+    return emit_envelope("compact", [], fmt=args.format, payload={"restore": paths, "applied": args.apply},
+                         ok_message=("Restored" if args.apply else "Preview, add --apply") + "\n" + "\n".join(paths))
+
+
+def edit_memory(project, args):
+    config = load_config(project)
+    layout = resolve_layout(project, config)
+    tx = MemoryEdit(layout)
+    check_write_arguments(args)
+    if args.command == "compact" and (args.restore or args.recover):
+        return recovery_project(tx, args)
+    if not (project / ".fengchao/config.yaml").exists() and not (layout.fengwang_dir/"FENGWANG.md").exists():
+        raise MemoryProblem("missing_required_file", "未检测到蜂巢项目，请先明确初始化目标")
+    reindex = args.command == "compact" and args.reindex
+    out = io.StringIO()
+    token = _pending.set(tx)
     try:
+        with contextlib.redirect_stdout(out):
+            if reindex:
+                ensure_record_links(layout, config)
+                code = EXIT_OK
+            else:
+                code = args.func(project, args)
+        if code == EXIT_OK and args.command != "hotspot":
+            problems = [d for path, data in tx.new.items() if data is not None
+                        for d in check_links(project, path)]
+            if problems:
+                return emit_envelope(args.command, problems, fmt=getattr(args, "format", "text"))
+    finally:
+        _pending.reset(token)
+    if code == EXIT_OK:
+        if reindex:
+            changes = tx.manifest()
+            backup = tx.commit(backup=True) if args.apply else ""
+            payload = {"changes": changes, "applied": args.apply, "backup": backup}
+            if args.format == "json":
+                return emit_envelope("compact", [], fmt="json", payload=payload)
+            print(f"{len(changes)} files " + ("updated" if args.apply else "to update, add --apply"))
+            for row in changes:
+                print(f"{row['path']}   {row['before']} -> {row['after']}")
+            if backup:
+                print(f".fengchao/tmp/{backup}   compact --restore {backup} [--apply]")
+            return EXIT_OK
+        tx.commit()
+        for callback in tx.after:
+            callback()
+    print(out.getvalue(), end="")
+    return code
+
+
+def main(argv: "list[str] | None" = None) -> int:
+    args = build_parser().parse_args(argv)
+    project = Path.cwd().resolve()
+    try:
+        if args.command not in ("init", "export-templates", "hook", "inspect"):
+            for candidate in (project, *project.parents):
+                if (candidate / ".fengchao/config.yaml").is_file():
+                    project = candidate
+                    break
+                if (candidate / ".git").exists():
+                    break
+        if args.command in ("init", "enable", "disable", "uninstall", "upgrade", "migrate"):
+            validate_host_paths(project)
+            if args.command not in ("init", "migrate"):
+                config = load_config(project)
+                validate_host_paths(project, config, install=args.command in ("enable", "upgrade"))
+        if args.command in ("plan", "plan-status", "conversation", "maintain", "archive", "compact") or (
+                args.command == "hotspot" and args.topic):
+            return edit_memory(project, args)
         return args.func(project, args)
     except KeyboardInterrupt:
         print("cancelled", file=sys.stderr)
         return EXIT_CANCELLED
+    except (MemoryProblem, ValueError, OSError, KeyError) as problem:
+        diag = (problem.diag if isinstance(problem, MemoryProblem)
+                else Diagnostic("error", "invalid_memory_input", str(problem)))
+        return emit_envelope(args.command, [diag], fmt=getattr(args, "format", "text"),
+                             warn_mode=getattr(args, "warn", False))
 
 
 if __name__ == "__main__":

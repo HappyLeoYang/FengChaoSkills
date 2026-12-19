@@ -1,0 +1,2 @@
+# Tests belong to the development repository and run before publication.
+prune tests

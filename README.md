@@ -1,136 +1,84 @@
-# FengChaoSkills 蜂巢
+# 蜂巢 · FengChaoSkills
 
 [![CI](https://github.com/HappyLeoYang/FengChaoSkills/actions/workflows/ci.yml/badge.svg)](https://github.com/HappyLeoYang/FengChaoSkills/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/fengchao-skills)](https://pypi.org/project/fengchao-skills/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](https://github.com/HappyLeoYang/FengChaoSkills/blob/master/pyproject.toml)
 
-**给 AI 编程会话装一个"项目业务记忆"。** 你和 AI 聊出来的业务知识——为什么这么设计、某个词指什么、哪个方案被否掉了——不再随会话关闭而丢失，而是沉淀成项目里的一套 Markdown 文档，下次开新会话时 AI 自动找回来接着用。
+蜂巢让不同 AI 接手同一个项目时，能查到**现在按什么规则办、当初为什么这么定、改动会影响谁、接下来还有什么要做**。资料保存在项目自己的 Markdown 文件里。软件开发、内容运营和其他持续协作都可以使用。
 
-> FengChao is an agent-agnostic business-memory toolkit for AI coding sessions, built on plain Markdown + Git. Zero dependencies, zero telemetry.
+**这里是研发仓库。** 可以独立拿走的产品是 [skills/fengchao-business-memory/](skills/fengchao-business-memory/)。只需这一份目录。仓库根的 `fengchao/` 记录开发蜂巢自身的经历，`tests/`、`docs/` 和导出的 `templates/`、`adapters/` 用于研发和验收。
 
-支持 Claude Code / Cursor / OpenCode / Codex 及一切读 `AGENTS.md` 的工具。零第三方依赖 · 零遥测 · 零网络请求 · 记忆数据永远属于你。
+**v0.4.0** · [下载独立技能目录](https://github.com/HappyLeoYang/FengChaoSkills/releases/download/v0.4.0/fengchao-business-memory-v0.4.0.zip) · [版本说明](https://github.com/HappyLeoYang/FengChaoSkills/releases/tag/v0.4.0) · [开发计划](docs/v0.4.0-plan.md) · [验收报告](docs/v0.4.0-acceptance.md)
 
-## 它解决什么问题
+## 已有项目升级
 
-AI 编程会话是无状态的。代码在 git 里，但**业务语义**只存在于对话里：
-
-- 你上周花半小时给 AI 解释过"审核为什么分两级"，今天开新会话，又得解释一遍；
-- AI 把"讨论过"当成"已实现"，把"随口一提"当成"业务规则"；
-- 你上个月明确否定过的方案，AI 这个月又原样提了一遍。
-
-FengChao 干的事很简单：**每次真实交付后，把业务事实和证据记下来；每次新会话开始，把最相关的那几条找回来。** 并且严格区分"当前事实"和"历史参考"——被否掉的方案会被记住是"被否掉的"，不会复活。
-
-它和 OpenSpec / Spec Kit 这类 Spec 工具不冲突：Spec 管"接下来做什么"（事前），FengChao 管"业务认知为什么是现在这样"（事后），可以共存。
-
-## 安装
-
-在你的项目根目录执行一条命令：
+在已有 `.fengchao/config.yaml` 的项目根目录执行。升级会更新工具副本和已接入的宿主入口，保留现有业务记忆。建议先备份工具和宿主配置。
 
 ```bash
-cd your-project
-
-# 方式一（推荐）：免安装直接运行
-uvx fengchao-skills init          # 或 pipx run fengchao-skills init
-
-# 方式二：git clone 后直接跑，零前置依赖（只需 Python 3.9+）
-git clone https://github.com/HappyLeoYang/FengChaoSkills.git ~/FengChaoSkills
-python3 ~/FengChaoSkills/skills/fengchao-business-memory/scripts/fengchao.py init
+uvx fengchao-skills@0.4.0 upgrade
+python3 .fengchao/skill/scripts/fengchao.py --version
+python3 .fengchao/skill/scripts/fengchao.py check
 ```
 
-`init` 会交互式询问你在用哪个 AI 工具（也可直接 `--agents claude,cursor`，会自动探测已有的 `.claude/`、`.cursor/` 目录）。装完验证：
+没有 `uvx` 时，可以解压上面的独立技能目录，用其中的新版脚本执行 `upgrade`。如需让旧资料使用新版索引，按[已有项目升级指南](docs/existing-projects.md)预览并核对。
+
+## 在目标项目开始
+
+需要 Python 3.9 或更高版本。复制独立目录后，从想维护的项目根目录运行。将第一行替换成实际技能位置。
 
 ```bash
-uvx fengchao-skills status        # 全绿即安装成功
+SKILL="/path/to/fengchao-business-memory"
+python3 "$SKILL/scripts/fengchao.py" init --project-name "纸航周刊" --agents codex
+FC=.fengchao/skill/scripts/fengchao.py
+python3 "$FC" status
 ```
 
-## 装完后你的项目长什么样
+[安装参数](docs/getting-started.md) 包含只建记忆、选用工具、英文模板与自定义目录。也可用 `uvx fengchao-skills@0.4.0 init`。已有项目先看 [旧项目接入与升级](docs/existing-projects.md)。
 
-所有写入都可见、可 diff、可干净移除：
+## 拿到一个问题，先查哪一层
 
-```
-your-project/
-├── .fengchao/                  # 工具安装点：配置 + skill 副本（可整体删除）
-├── fengchao/                   # 你的业务记忆，纯 Markdown（属于你，建议提交进 git）
-│   ├── FENGWANG.md             #   路由入口：AI 新会话从这里找记忆
-│   ├── memory-map.md           #   记忆总索引
-│   ├── business-context/       #   当前业务真相（每条规则只有一个现行版本，带证据）
-│   ├── task-records/           #   每次交付的任务记录：意图、方案、证据
-│   ├── changelog/              #   已落地的变更历史
-│   ├── plan-records/           #   计划记录（proposed → implemented 状态流转）
-│   └── conversation-records/   #   你的业务解释、术语、偏好、否定过的方案
-├── .claude/ .cursor/ ...       # 各 AI 工具的薄入口（每个文件 ≤ 10 行）
-└── CLAUDE.md / AGENTS.md       # 追加一个 ≤ 15 行的 marker 块，原内容一字不动
-```
+| 用户的问题 | 在已安装的项目中执行 |
+|---|---|
+| “外稿现在过谁的手？” | `python3 "$FC" fengwang --query "外稿发布"` |
+| “为什么加了版权复核？” | `python3 "$FC" fengwang --query "外稿发布" --intent history` |
+| “老合同签订那年按哪条规则？” | `python3 "$FC" fengwang --query "结算" --as-of 2018-05-01 --scope "老合同"` |
+| “临时换封面，要重新确认什么？” | `python3 "$FC" fengwang --query "换封面" --intent change` |
+| “大家最近主要跟进什么？” | `python3 "$FC" hotspot --domain press` |
+| “上次做到哪了？” | `python3 "$FC" fengwang --query "继续"` |
 
-隐私默认：只保存萃取后的摘要，永不保存完整对话。
+默认只返回最相关的少量候选，文本和 JSON 的默认预算均为 4096 字节。按需沿着“蜂王入口 → 业务地图 → 领域 → 主题与例外 → 证据”展开。名称或别名能找回冷门规则。资料不足时需说明未知。
 
-## 怎么使用
+### 热点如何跨人、跨 AI 延续
 
-**日常你什么都不用做，正常开发即可**：
+关注度挂在稳定的业务主题上，整个项目共享，也可以分领域查看。近期关注升温快，经常提到的主题保留更久。提及减少时自然降温。排序先看相关性、范围和状态，热点只在相关项之间加少量分数。`--focus` 只对这一次查询生效。蜂巢不建立个人档案。
 
-- 开新会话时，AI 自动从 `fengchao/FENGWANG.md` 路由回相关业务记忆；
-- 真实交付后，AI 自动沉淀任务记录 + changelog（会话结束时有门禁提醒，remind / strict / off 三档可调）；
-- 纯修复、重构只记一条 changelog，不制造记忆噪音。
+实际定案和规则交付可更新关注度。只读查询、模型复述和自动加载没有热度副作用。确认过的待办保存在独立的 `handoff.md`。多人都只说“继续”时，依据现有待办给出选择。共享需要同步同一份项目资料。详见 [热点规则](skills/fengchao-business-memory/references/attention.md)。
 
-想主动用，一共三个动词（在 Claude Code 中是斜杠命令，其他工具类似）：
+## 如何维护多年业务
 
-| 命令 | 干什么 |
-|------|--------|
-| `/fengchao:route <关键词>` | 找回相关的业务记忆 |
-| `/fengchao:remember` | 把刚才聊的业务解释记进去 |
-| `/fengchao:status` | 看看记忆系统当前状态 |
+- 计划、讨论和否决各自留在参考记录。明确确认的事实通过 `conversation --confirmed-fact` 登记。实际交付通过 `maintain` 记录。每次业务变化保留前值、后值、生效日、适用范围、动因和来源。
+- 在 `business-context/coverage.md` 列出项目认可的流程清单。`doctor` 提示遗漏和待核实项。已登记内容可以追溯，未记录的历史需要人和证据补足。
+- `check` 检查结构，`status` 分开显示质量和本次交付覆盖。`compact --reindex` 先预览，确认后才加 `--apply`。旧项目的索引修复可以单独回退。
+- 只读、提案、确认、交付、改期和交接的可执行示例见 [完整演示](examples/README.md)。
 
-一条重要原则：**只有你用肯定语气断言的事实才会进"业务真相"层**。疑问句、"我记得好像"、AI 自己读代码猜出来的结论，都不算数——宁可漏记，不可误记。
+## 不同工具如何接手
 
-## 怎么更新
+| 宿主 | 本目录提供的接入方式 |
+|---|---|
+| Claude Code | 薄入口和命令。可选 SessionStart 路由提示、Stop 交付检查 |
+| Cursor | 项目规则与 `route / remember / status` 命令 |
+| OpenCode | 项目命令与按需读取的指令入口。已有自定义配置时给出合并提示 |
+| Codex、其他使用 AGENTS.md 的 Agent | 项目指令块和技能入口 |
+| 文件阅读器或终端 | 从 `FENGWANG.md` 逐层查阅，或直接运行 CLI |
 
-```bash
-cd your-project
-uvx fengchao-skills upgrade       # uvx 自动拉最新版；upgrade 只刷新工具本体
-```
+自动化取决于宿主和 Agent 是否执行相应流程。没有 Git 也能维护业务记忆。Git 只用于可选的变更检查与团队协作。CLI 仅使用 Python 标准库，离线运行、无遥测。向外部 AI 提供资料或同步仓库时，按团队的数据边界审查摘要。
 
-源码方式：先 `git pull` 更新克隆的仓库，再运行同一条 `upgrade`。
+用外部新版脚本执行 `upgrade` 更新工具，`disable` 暂停，`enable` 恢复，默认 `uninstall` 保留记忆。请先处理未完成写入并留存需要的备份。
 
-`upgrade` 只重写 `.fengchao/` 里的工具文件和宿主注入，**绝不触碰 `fengchao/` 记忆数据**。
-
-## 怎么停用 / 卸载
-
-三级分离，随时反悔：
-
-```bash
-uvx fengchao-skills disable                    # 暂停：摘除全部注入，enable 逐字节还原
-uvx fengchao-skills uninstall                  # 卸载工具：删 .fengchao/，记忆文档保留
-uvx fengchao-skills uninstall --purge-memory   # 连记忆一起删（需二次确认）
-```
-
-`disable` 之后 `git diff` 干净可读。即使彻底卸载，`fengchao/` 仍是一套完好的、人类可读的 Markdown 文档库——记忆数据永远属于你。
-
-## 支持的 AI 工具
-
-| 工具 | 接入方式 |
-|------|----------|
-| Claude Code | 薄入口 + 斜杠命令 + hooks 自动门禁 |
-| Cursor | rule + 命令 |
-| OpenCode | 命令 + opencode.json |
-| Codex / 其他读 `AGENTS.md` 的工具（Pi、Kimi Code、智谱 ZCode 等） | `AGENTS.md` marker 块，开箱即用 |
-
-不用以上任何工具也能用：`fengchao-skills install-git-hook` 提供可选的 git pre-commit 钩子兜底。
-
-## 文档
+## 进一步阅读
 
 - [快速上手](docs/getting-started.md) · [核心概念](docs/concepts.md) · [术语表](docs/glossary.md)
-- [团队协作](docs/team-workflow.md) · [在已有大项目中引入](docs/existing-projects.md)
-- [FAQ](docs/faq.md) · [故障排查](docs/troubleshooting.md) · [CI 集成](docs/ci.md)
-- [总体设计蓝图](docs/DESIGN.md) · [演示样例](examples/README.md)
-
-## 信任声明
-
-- **零第三方依赖**：核心只用 Python 标准库，你的项目不需要安装任何东西。
-- **零遥测、零网络请求**：没有任何数据离开你的机器。
-- **记忆数据神圣**：任何命令都不会在无显式确认下删除或改写记忆内容。
-- **token 开销可量化**：每会话固定注入约 ≤ 260 tokens，路由输出有 4KB 硬预算，实测数据见 [FAQ](docs/faq.md#会多消耗多少-tokens实测数据)。
-
-## License
-
-MIT
+- [团队协作](docs/team-workflow.md) · [已有项目](docs/existing-projects.md) · [CI](docs/ci.md)
+- [FAQ](docs/faq.md) · [故障排查](docs/troubleshooting.md) · [总体设计](docs/DESIGN.md)
+- [MIT License](LICENSE)

@@ -1,6 +1,6 @@
 ---
 name: fengchao-business-memory
-description: Route project business memory and maintain it after real development delivery. Read .fengchao/skill/SKILL.md and follow it.
+description: Retrieve current rules, history, shared topics and change impacts. Record decisions and deliveries. Read .fengchao/skill/SKILL.md and follow it.
 ---
 
 # FengChao Business Memory (thin entry)

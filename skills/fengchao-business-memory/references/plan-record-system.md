@@ -26,3 +26,5 @@ python3 .fengchao/skill/scripts/fengchao.py plan-status <plan-record-path> --sta
 ```
 
 This updates the record's status line, backfills the landing links, and syncs PLAN-INDEX and memory-map rows.
+
+Repeat `--link` for each task or standalone changelog. Linking a task also links its recorded changelog. Use the actual record path, including `archive/` for archived evidence. Repeating a link leaves a single reference. Keep the plan approved until the promised work has been verified.

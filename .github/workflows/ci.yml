@@ -20,7 +20,17 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: 运行测试
-        run: python -m unittest discover -s tests -v
+        run: python -B -W error::ResourceWarning -m unittest discover -s tests -v
+
+      - name: 验收固定 60 题
+        run: python -B tests/evaluate.py --final
+
+      - name: 独立目录与 wheel 对照
+        if: matrix.python-version == '3.12'
+        run: |
+          python -m pip install build
+          python -m build
+          python -B tests/distribution.py --wheel dist/*.whl --sdist dist/*.tar.gz
 
       - name: export-templates 同步校验（D1：内联模板是唯一事实源）
         run: |
@@ -44,7 +54,9 @@ jobs:
           python "$CLI" maintain --title "冒烟交付" --summary "验证维护流程" --implementation "写入记录" \
             --business-change "冒烟规则生效。" --change-kind added --rule-name "冒烟规则" --scenario "CI 中执行"
           python "$CLI" maintain --title "冒烟修复" --summary "lite 档" --implementation "小修"
-          python "$CLI" fengwang --query "冒烟规则" | grep -q "task-records/"
+          python "$CLI" fengwang --query "冒烟规则" --format json | python -c 'import json,sys; r=json.load(sys.stdin)["results"][0]; assert r["state"]=="current" and r["name"]=="冒烟规则" and "domains/" in r["target"] and r["source"].startswith("task-records/")'
+          python "$CLI" hotspot --domain general --topic "冒烟规则" --next "复核结果"
+          python "$CLI" fengwang --query "继续" | grep -q "复核结果"
           python "$CLI" check --strict
           python "$CLI" status --format json | python -m json.tool > /dev/null
           python "$CLI" disable && python "$CLI" enable

@@ -1,22 +1,23 @@
-# FengWang System
+# 蜂王检索
 
-FengWang is the project memory router. A fresh AI conversation should start from `<memory-root>/FENGWANG.md` (default `fengchao/FENGWANG.md`; legacy layout `fengwang/FENGWANG.md`), then use `memory-map.md` or `fengchao.py fengwang --query` to find the smallest relevant memory set.
+从 `FENGWANG.md` 进入，提取用户当前关心的对象、动作、入口、条件或例外。用 `FC fengwang --query "销售换图" --format json` 检索。路径相对蜂王入口所在目录，`line` 指向具体条目，`source` 指向证据，`match` 说明匹配词。冲突优先看 `diagnostics`。查询文本仅随本次 JSON 返回。
 
-Routing output is byte-budgeted (default 4KB). Read the top 3 results first; if the output says it was truncated, refine the query instead of loading more.
+| 目的 | 操作 | 如何解释 |
+|---|---|---|
+| 了解现状 | 默认 `--intent current` | 打开现行条目与来源。`current` 表示账本中当前生效，涉及具体实现时另行核对 |
+| 追问理由 | `--intent history` | 读前版证据、`变更前`、`变更后`、原因和现状。区分业务生效日期与记录日期 |
+| 回溯某天 | `--as-of 2019-12-31` | `as_of` 仅反映当天结束前有版本证据的值。核实 `--scope` 与例外。旧版本缺失时明说未知 |
+| 评估变更 | `--intent change` | 读 `checks`、`source`、`related`、`risk`、`rejected` 并复核原文。`verify=impact` 表示缺少直接检查清单 |
+| 消除歧义 | `--domain press`、`--scope 老合同` | `ambiguous` 和 `uncertain` 都不能直接断定现状。多个范围时区分一般规则和特例 |
+| 恢复工作 | `--query "继续"` | 只读指定的待办。项目与领域共享关注度，见 [热点与交接](attention.md) |
 
-## Responsibilities
+`superseded` 已被明确替代，`retired` 已失效。`historical` 仅作历史依据。提案即便处于 `approved` 或 `implemented`，仍需找交付证据。`rejected` 只约束记录中的场景，若后续明确撤销应核对相关记录。禁止将一条否决扩展到所有场景。
 
-- Route a user request to current context, conversation memories, plans, tasks, and changelog entries.
-- Prevent full-history loading.
-- Preserve memory semantics: current fact, implemented task, historical change, proposed plan, or conversation context.
+## 改动前核对
 
-## Query Flow
+1. 用稳定业务名或别名先定位，再查相关入口、状态、上下游。不要假定一个高频词覆盖所有受影响模块。对每个跨域检查点分别查证。
+2. 对软件项目追到实际入口、处理逻辑、持久化、调用方、权限及异常路径。对内容项目核对定稿、渠道、定时队列、版权约束和发布回执中与问题有关的部分。
+3. 逐项说明用户要求、已知现状、依据、需验证的变化。找不到证据就保留缺口。涉及实质冲突时请用户裁决。
+4. 仅查询不写任何文件。输出按 UTF-8 字节预算截取，`truncated` 表示还有未完整返回的匹配。`partial` 需回原文。极小预算优先保持有效 JSON，建议至少 512 字节。
 
-1. Extract terms from the user request: domain, workflow, role, state, API, file, page, table, or keyword.
-2. Match against `memory-map.md`.
-3. Read current facts first.
-4. Read historical/contextual records only when they directly help the request.
-
-Conflict priority:
-
-`business-context` > `task-records/changelog` > `implemented plan` > `conversation-records` > `proposed plan`.
+只读文件的 Agent 可沿业务地图和证据链接继续，搜索 `conversation-records/lookup.md` 里的否决线索，必要时按关键词查 `memory-map.md`。旧项目即使缺索引也可直接查现行领域和事实登记。CLI 不需要向量服务或网络。

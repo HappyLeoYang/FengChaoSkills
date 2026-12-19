@@ -1,45 +1,16 @@
-# Memory Promotion Rules
+# 什么可以写入现行业务记忆
 
-FengChao keeps memory layers separate so future AI sessions do not confuse proposals with current truth.
+只有两条写入路径。写入前按 [萃取自检](extraction-quality.md) 核对名称、证据、适用范围和用户授权。
 
-## Promotion To business-context
+| 已有依据 | 命令 | 现行位置 |
+|---|---|---|
+| 本次已经交付并能验证的业务变更 | `maintain --business-change`，标明新增、修改或废除 | `domains/domain-*.md` |
+| 用户明确确认可以登记的长期项目事实 | `conversation --confirmed-fact`，按需传 `--fact-kind` | `project-facts.md` |
 
-Promote only when:
+从代码、表格、旧手册中推断的业务含义先保留为待核实线索，可用 `conversation --unverified`。明确的用户否决用 `--rejected`。提案和审批中的计划留在计划记录，落地后关联真实交付和变更日志。请勿通过改索引、热度或计划状态来改变现行规则。
 
-- A development task implemented the fact.
-- The user explicitly confirms it as current business truth.
-- Existing code or authoritative project docs verify it.
+## 遇到冲突
 
-## Do Not Promote
-
-- Proposed plans.
-- Unverified conversation explanations.
-- Rejected approaches.
-- Historical behavior that has since changed.
-
-## Two Promotion Channels
-
-The three conditions above map to two write channels — there is no hand-editing path:
-
-| Condition | Channel | Lands in |
-|-----------|---------|----------|
-| A development task implemented the fact | `maintain --business-change` | `domains/domain-*.md` |
-| The user explicitly confirms it as current truth | `conversation --confirmed-fact` | `project-facts.md` |
-| Existing code verifies it | **neither** — see below | — |
-
-The third condition is the trap. Code confirms what the code *does*, not what the business *means*: a
-check in a service method may be a deliberate rule, a defensive leftover, or a bug. What the AI reads out
-of source code is a **candidate**, not a fact. Record it as unverified (or `--promote candidate`) and ask
-the user; register it only after they confirm. Skipping that step is how a business-memory system decays
-into a summary of whatever the code happens to say today.
-
-## Conflict Priority
-
-1. `business-context/` current facts (domain rules and `project-facts.md`).
-2. `task-records/` and `changelog/` implemented evidence.
-3. Implemented `plan-records/`.
-4. `conversation-records/`.
-5. Proposed or abandoned `plan-records/`.
-
-When a registered fact and the current code disagree, the code wins for the immediate answer — but say so
-explicitly and offer to re-register the fact. Nothing revalidates `project-facts.md` automatically.
+1. 对照问题的日期、领域和适用对象，检查现行条目、例外及来源，再沿历史关联追溯当时的原因。
+2. 如果实际执行结果与登记内容不同，分别说明当前观察、登记依据和未核实处。判断执行结果时以可复验的行为为据，业务意图仍须有来源。存在多个同名候选或来源断裂时不要自行选定。
+3. 用户澄清后再通过相应路径更新。纠正旧记录用 `--correction`，业务变更给出实际生效日。保留历史证据，避免覆盖其他仍有效的适用范围。

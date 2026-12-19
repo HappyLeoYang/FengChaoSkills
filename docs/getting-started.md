@@ -1,81 +1,51 @@
-# 快速上手
+# 从一个项目开始
 
-> 目标：5 分钟内完成安装并跑通第一次 maintain。核心概念见 [concepts.md](concepts.md)。
+假设你在维护周刊，准备用另一个 AI 接手。准备好 [独立技能目录](../skills/fengchao-business-memory/)，保留其中的脚本、参考资料、许可和宿主元数据。以下命令在周刊的目录执行。
 
-## 1. 安装
-
-```bash
-cd your-project
-
-# 推荐：免安装一次性运行
-uvx fengchao-skills init
-# 没有 uv？一次性安装：brew install uv（或直接用下面的源码方式，零前置依赖）
-
-# 或从源码（零依赖，任何有 Python 3.9+ 的机器都能跑）
-git clone https://github.com/HappyLeoYang/FengChaoSkills.git ~/FengChaoSkills
-python3 ~/FengChaoSkills/skills/fengchao-business-memory/scripts/fengchao.py init
-```
-
-常用参数：
-
-| 参数 | 说明 |
-|------|------|
-| `--agents claude,cursor` | 指定接入的 agent；缺省时自动探测 `.claude/`、`.cursor/` 等目录 |
-| `--memory-only` | 只要记忆结构，不装 skill、不写任何宿主注入 |
-| `--no-hooks` | 不注册 Claude Code hooks |
-| `--hook-mode strict` | Stop 门禁升级为阻塞模式（默认 remind） |
-| `--language en` | 生成英文模板 |
-| `--memory-root <dir>` | 自定义记忆根目录名（默认 `fengchao`） |
-
-安装后验证：
+## 1. 选择接入方式
 
 ```bash
-python3 .fengchao/skill/scripts/fengchao.py status
+SKILL="/path/to/fengchao-business-memory"
+python3 "$SKILL/scripts/fengchao.py" init --project-name "纸航周刊" --agents agents
+FC=.fengchao/skill/scripts/fengchao.py
+python3 "$FC" status
 ```
 
-## 2. 第一次真实交付后
+| 参数 | 适用情况 |
+|---|---|
+| `--agents claude,codex,cursor,opencode,agents` | 按需选择多种工具，省略时自动探测已有目录 |
+| `--memory-only` | 只建记忆和配置，后续令 `FC="$SKILL/scripts/fengchao.py"` |
+| `--no-hooks` | 不安装 Claude 会话钩子 |
+| `--hook-mode remind` | 默认提醒，另有 `strict` 与 `off` |
+| `--language en` | 英文记忆模板 |
+| `--memory-root notes` | 自定义项目内目录，默认 `fengchao` |
 
-完成一次真实开发交付后（AI 会被 skill 规则和 Stop hook 提醒，也可以手动执行）：
+`.fengchao/` 放工具和设置，`fengchao/` 放用户资料。已有项目用 [接入指南](existing-projects.md)。首次安装只搭建结构。
+
+## 2. 给下一次会话留可验证的线索
+
+下面是演示数据，请在试验项目运行。假设主编已同意登记周一档期，下一步是核对排期。说明确认依据，分清已经做完的事与待办。
 
 ```bash
-# 有业务含义的交付（full 档）
-python3 .fengchao/skill/scripts/fengchao.py maintain \
-  --title "设计单两级审核" \
-  --summary "审核漏批风险，要求增加经理终审" \
-  --implementation "审核状态机新增 manager-review 阶段" \
-  --business-change "设计单最终通过必须依次经过主管审核和经理审核。" \
-  --change-kind added --rule-name "设计单审核流程" \
-  --scenario "主管一审通过、经理二审通过才进入已通过状态" \
-  --domain design
-
-# 纯修复/重构（lite 档）：不给 --business-change 即可，只记一条 changelog
-python3 .fengchao/skill/scripts/fengchao.py maintain \
-  --title "修复审核列表空指针" --summary "无历史记录时报错" --implementation "补空值判断"
+python3 "$FC" conversation --domain press --title "确认栏目首发" \
+  --summary "主编确认常规档期，节假日另议" --confirmed-fact "首发档期=周一上午" --fact-kind convention
+python3 "$FC" hotspot --domain press --topic "首发档期" --next "核实节假日的排期" --no-heat
+python3 "$FC" check
 ```
 
-档位判定一句话：**半年后的新会话是否需要知道这次改动的"为什么"？** 需要 → full；不需要 → lite。
+这时没有任何“已发布”记录。等实际发布后，再用 `maintain` 登记经过核对的成果和依据。[完整演示](../examples/README.md) 还包括审批变更与无 Git 的发布流程。
 
-## 3. 新会话找回记忆
+## 3. 换一个 AI 接手
 
 ```bash
-python3 .fengchao/skill/scripts/fengchao.py fengwang --query "设计单审核"
+python3 "$FC" fengwang --query "首发档期"
+python3 "$FC" fengwang --query "继续"
+python3 "$FC" hotspot --domain press
+python3 "$FC" doctor --format json
 ```
 
-或在 Claude Code 中直接 `/fengchao:route 设计单审核`。装了 hooks 的项目连这一步都不需要——SessionStart hook 会自动提示 AI 先读路由入口。
+如果只读文件，从 `fengchao/FENGWANG.md` 和 `business-context/CONTEXT-INDEX.md` 开始。来源链接要能回答“凭什么这样说”。没有确认的节假日时间仍须核实。
 
-## 4. 校验与体检
+## 4. 管理工具
 
-```bash
-python3 .fengchao/skill/scripts/fengchao.py check           # 链接完整性 + 必需文件
-python3 .fengchao/skill/scripts/fengchao.py check --strict  # 额外要求 git 变更当天有 changelog
-python3 .fengchao/skill/scripts/fengchao.py doctor          # 深度体检：孤儿记录、死行、老式条目
-```
-
-## 5. 停用 / 卸载
-
-```bash
-python3 .fengchao/skill/scripts/fengchao.py disable    # 暂停（enable 逐字节还原）
-python3 .fengchao/skill/scripts/fengchao.py uninstall  # 移除工具，记忆保留
-```
-
-下一步：[团队协作最佳实践](team-workflow.md) · [在已有大项目中引入](existing-projects.md)
+`disable` 暂停宿主注入，`enable` 重新启用。从新版外部技能目录调用 `upgrade` 更新工具。`uninstall` 默认保留记忆。使用前先查看 [维护与恢复](../skills/fengchao-business-memory/references/operations.md)。

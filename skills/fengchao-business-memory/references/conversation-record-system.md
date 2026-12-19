@@ -31,7 +31,7 @@ conversation is current truth and is registered into `business-context/project-f
 - Fact types are open: entry points, config values, term anchors, code conventions, IDs, states.
 - The fact name is a stable key. Same name registered again overwrites the value and moves the old source
   into history. Use `--retire-fact` only when the fact itself is void, not when its value merely changed.
-- Ask before writing, in a single line at the end of the current reply — do not interrupt the conversation.
+- Obtain confirmation before registration. Reuse explicit authorization already given.
 
 ## Record Fields
 

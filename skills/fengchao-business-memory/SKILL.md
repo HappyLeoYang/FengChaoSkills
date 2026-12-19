@@ -1,83 +1,42 @@
 ---
 name: fengchao-business-memory
-description: Use when a project using FengChaoSkills needs memory routing, plan capture, conversation memory capture, or completed-development memory maintenance.
-metadata:
-  short-description: Maintain business memory after real development
+description: Retrieve and maintain shared project memory with FengChao (蜂巢). Use to onboard an agent, resume work, find current or past business rules, trace decisions and rejected options, assess change impact, or record plans, confirmations, delivery evidence and shared topics in software, editorial or operations projects.
 ---
 
-# FengChao Business Memory
+# 蜂巢 · 项目业务记忆
 
-FengChaoSkills maintains a traceable business memory system for long-lived projects. FengWang is the routing entry that helps a fresh AI conversation find the smallest relevant set of project memories.
+先围绕用户这次要做的事查证。用用户的语言回答，给出适用范围、结论和能打开的依据。无需复述安装过程或整张记忆地图。
 
-The default installed layout keeps the tool at `.fengchao/` (single install point) and all memory under one memory root (default `fengchao/`, see `.fengchao/config.yaml` key `memory_root`). Legacy layouts (six directories at the project root) remain readable; `migrate` converts them.
+## 找到入口
 
-## Memory Modes
+- 以目标项目为工作目录。优先用项目中的 `python3 .fengchao/skill/scripts/fengchao.py`。若项目明确指定源码路径，遵循项目约定。只有独立技能目录时，直接使用本文件同级的 `scripts/fengchao.py`。下文的 `FC` 代表选定的命令前缀。
+- 配置见 `.fengchao/config.yaml`。`memory_root` 默认是 `fengchao`。先读记忆根中的 `FENGWANG.md`。旧布局从 `fengwang/FENGWANG.md` 进入。已停用时尊重停用状态。
+- 未初始化的只读请求直接分析已有资料，说明记忆缺口。用户要求安装时，从目标目录运行 `python3 "/absolute/path/to/fengchao-business-memory/scripts/fengchao.py" init --project-name "项目名"`。Python 3.9+，无需第三方包。`--memory-only` 只建记忆和配置。详见 [安装与恢复](references/operations.md)。
+- 只能读文件时，按 `FENGWANG.md` → `business-context/CONTEXT-INDEX.md` → “领域、主题、适用范围” → 证据逐步展开。`handoff.md` 保存待办，`memory-map.md` 可按关键词搜索。缺文件或无权写入时说明限制。
 
-- **New request routing**: read `<memory-root>/FENGWANG.md` and use `fengchao.py fengwang --query "..."` to find related context. Read the top 3 results first; output is byte-budgeted.
-- **Plan capture**: after a final plan is produced, write `plan-records/`; do not write changelog or business truth. When the plan lands later, backfill with `fengchao.py plan-status <record> --status implemented --link <task-record>`.
-- **Conversation capture**: when the user explains durable business context, terms, preferences, or rejected options, write `conversation-records/`; do not promote it to current truth by default.
-- **Fact registration**: when the user asserts a project fact **with certainty** (entry point, config value, term anchor, code convention), register it with `conversation --confirmed-fact` in the same call. Gate on `references/extraction-quality.md` section 5 — strict by default, and ask the user before writing.
-- **Development completion**: after real delivered changes, run `maintain`. Two tiers (lite/full) — see Workflow step 3.
+## 开始一轮对话
 
-## Guardrails
+1. 用 `FC fengwang --query "简短业务词"`。先看最相关的 1–3 条，按需打开 `target`、条目行和 `source`。默认输出至多 4096 字节。截断时改用具体业务名、别名、`--domain` 或 `--scope`。不要将整套目录注入上下文。
+2. 现状查 `current`，追问理由加 `--intent history`，查某日加 `--as-of 2020-05-01`。历史提案、失效版本、候选、未验证的讨论须分开说明。出现同名冲突或缺证据时，先指出未知。不得从提交人推断业务决策人。
+3. 变更请求先加 `--intent change`。核对直接上下游、例外、否决及风险，再对照实际实现或交付物。区分用户要求、当前行为与验证过的结果。缺口影响决定时向用户澄清。见 [检索与影响分析](references/fengwang-system.md)。
+4. 用户只说“继续”时查询 `FC fengwang --query "继续"`。多项待办给出简短选择。热点为整个项目共享，`--focus` 只影响这次排序，不能据此判断个人。只读查询不写入、不升温。
 
-- Plan records and conversation records are historical/contextual memory, not current business truth.
-- Only confirmed or implemented facts enter `business-context/`: business rules through `maintain --business-change` semantic merge (added/modified/removed), user-asserted project facts through `conversation --confirmed-fact`. Never append entries to managed sections by hand.
-- One rule name — and one fact name — is a stable key: at any moment there is at most one active entry per name.
-- A fact the AI inferred from source code is **not** a confirmed fact. It stays in the "unverified" section (or `--promote candidate`) until the user confirms it. Code is supporting evidence, never the source of business meaning.
-- Registered facts are clues, not guarantees: nothing re-verifies them against the codebase. When a fact contradicts the code, the code wins — say so and offer to update the registration.
-- Do not archive complete conversations by default; store extracted summaries.
-- Git diff is supporting evidence, not the source of business meaning.
+## 按实际事件维护
 
-## Workflow
+| 已发生的事 | 应做的操作 |
+|---|---|
+| 形成最终方案 | `FC plan --title ... --goal ... --plan ...`。待交付后用 [plan-status](references/plan-record-system.md) 回填 |
+| 用户解释业务、拒绝方案或给出长期约束 | `FC conversation --title ... --summary ... --domain ...`。按需附 `--term`、`--preference`、`--rejected`、`--unverified`。仅在明确撤销时加 `--supersedes` |
+| 用户确认可以登记项目事实 | 先读 [萃取清单第五节](references/extraction-quality.md)。确凿且获准后追加 `--confirmed-fact "名称=值" --fact-kind ...`。同名更新，失效用 `--retire-fact`。推测留在待核实区 |
+| 用户持续跟进业务主题或指定下一步 | 依照 [共享热点与交接](references/attention.md) 更新稳定主题。相同任务只记一次。禁止用工具读文件、模型复述、定时扫描或原始问句升温 |
+| 已实际交付代码、定稿、发布或其他成果 | 先按 [萃取清单](references/extraction-quality.md) 回答五问，核对变更前的领域文件，再按下文执行 `maintain`。讨论、假设、只读分析和计划不写交付记录 |
 
-1. Read `references/lifecycle.md` for mode selection.
-2. Read the mode-specific reference: FengWang, plan, conversation, or task/changelog.
-3. **Before any `maintain` write (mandatory)**: run the five-question self-check and the change-kind determination from `references/extraction-quality.md` —
-   a. Answer the five questions (real motive, rule from→to, terms, rejections, what future sessions stop re-asking).
-   b. Decide the tier: business meaning → full (`--business-change` + `--change-kind` + `--rule-name` + `--scenario`); pure fix/refactor/chore → lite (omit `--business-change`).
-   c. For full tier: read the target domain file's current-rules section first, then pick added/modified/removed and reuse the existing rule name for modified/removed.
-4. Use `scripts/fengchao.py` commands; update only the memory layer that matches the mode.
-5. Run `scripts/fengchao.py check` before the final response after any memory write (full-tier maintain re-checks links automatically).
+每次写入只保留必要业务摘要，排除原始会话、身份信息和凭据。用户明确要求只读时停止所有写入。已明确授权的操作无需重复确认。
 
-## CLI
+## 完成交付
 
-From the target project root (installed projects: `python3 .fengchao/skill/scripts/fengchao.py ...`):
+- 小修、发布、日常交付用 `FC maintain --title "成果" --summary "业务动因" --implementation "已完成的动作" --evidence "依据" --validation "结果或未验原因"`。逐个提供 `--changed-file "项目相对路径"`。仅在需要单独任务证据时加 `--with-task-record`。
+- 业务规则变化再加 `--domain`、`--rule-name`、`--change-kind added|modified|removed`、`--business-change`、`--scenario`。每次只合并一条。补充 `--impact-check`、`--scope`、`--effective` 和来源。修改或废除时复用原名。只用 CLI 更新受管段。见 [业务地图与历史](references/context-system.md)。
+- 写入后运行 `FC check`。有 Git 时用 `FC check --strict` 核对本次改动。向用户说明记了什么、依据在哪里和未验证项。`status` 分列结构、质量与交付覆盖，`doctor` 只给诊断。异常时按 [恢复说明](references/operations.md) 操作。
 
-```bash
-python3 .fengchao/skill/scripts/fengchao.py fengwang --query "user request"
-python3 .fengchao/skill/scripts/fengchao.py plan --title "..." --goal "..." --plan "..."
-python3 .fengchao/skill/scripts/fengchao.py conversation --title "..." --summary "..." --term "..." --rejected "..."
-# register facts the user asserted with certainty (name is a stable key; same name overwrites the value):
-python3 .fengchao/skill/scripts/fengchao.py conversation --title "..." --summary "..." \
-  --confirmed-fact "设计单提交审核入口=POST /liangang/workorder/submitReview" --fact-kind entry-point
-# retire a fact that is void (not merely changed — a changed value is just re-registered):
-python3 .fengchao/skill/scripts/fengchao.py conversation --title "..." --summary "..." --retire-fact "旧入口名"
-# lite delivery (no business rule change):
-python3 .fengchao/skill/scripts/fengchao.py maintain --title "..." --summary "..." --implementation "..."
-# full delivery (business rule changed):
-python3 .fengchao/skill/scripts/fengchao.py maintain --title "..." --summary "..." --implementation "..." \
-  --business-change "..." --change-kind added|modified|removed --rule-name "..." --scenario "..."
-# link back to the source record — bare name, memory-root relative, or project-root relative all work:
-python3 .fengchao/skill/scripts/fengchao.py maintain ... --from-conversation "2026-01-01_001_review-roles"
-python3 .fengchao/skill/scripts/fengchao.py check          # --warn / --strict / --format json
-python3 .fengchao/skill/scripts/fengchao.py status         # health overview, --format json
-```
-
-Lifecycle and maintenance commands: `enable` / `disable` / `uninstall` / `upgrade` / `migrate` / `archive --before` / `compact` / `plan-status` / `doctor`.
-
-The CLI is a guardrail, not a replacement for judgment. The primary source for business memory is the completed task conversation and confirmed implementation; git diff is only supporting evidence.
-
-## Reference Map
-
-- `references/lifecycle.md`: trigger gate, lite/full tiers, completion sequence, privacy defaults.
-- `references/extraction-quality.md`: five-question self-check, change-kind determination, anti-patterns, good/bad examples, and the certainty-signal checklist for fact registration. **Mandatory before maintain and before `--confirmed-fact`.**
-- `references/fengwang-system.md`: FengWang routing model.
-- `references/plan-record-system.md`: plan capture rules.
-- `references/conversation-record-system.md`: conversation memory rules.
-- `references/memory-promotion-rules.md`: promotion and conflict rules.
-- `references/context-system.md`: progressive `business-context/` structure, rule-entry format, and `project-facts.md`.
-- `references/task-record-system.md`: immutable task-record model and template.
-- `references/changelog-system.md`: changelog entry and progressive changelog index.
-- `references/routing-rules.md`: how to decide which context files to update.
-- `references/templates.md`: concise manual templates.
+按需读取 [生命周期](references/lifecycle.md)、[路由规则](references/routing-rules.md)、[对话](references/conversation-record-system.md)、[事实确认](references/memory-promotion-rules.md)、[任务记录](references/task-record-system.md)、[变更日志](references/changelog-system.md) 和 [手工模板](references/templates.md)。

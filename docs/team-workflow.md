@@ -1,41 +1,22 @@
-# 团队协作最佳实践
+# 团队如何共用蜂巢
 
-> 业务记忆是团队资产。本文讲如何在多人协作中共享和 review 记忆。
+## 共享范围
 
-## 记忆根入 git
+团队评审并同步项目记忆根、`.fengchao/config.yaml` 和实际使用的入口。可以提交工具副本或在克隆后从指定版本的独立目录执行 `upgrade`。不要提交 `.fengchao/tmp/`。它包含本机工作区的版本摘要、会话基线和恢复材料。无 Git 时也可以按相同结构同步资料。
 
-记忆根（默认 `fengchao/`）应该提交进仓库：
+项目和领域热点由全体成员、所有 Agent 共用。每次检索可以单独提供 `--focus`。不可用 Git 作者、设备名、IP 或会话编号推断某位业务人员。记录作者只能证明谁写了文件，决策人需要明确来源。
 
-- 业务记忆随代码一起 clone、一起分支、一起合并；
-- PR 里 review 记忆变更就像 review 代码——一条错误的"业务真相"比一个 bug 更危险；
-- `git blame` 天然回答"这条业务认知是谁在什么时候确立的"。
+## 新成员接手
 
-`.fengchao/` 工具目录也建议入 git（团队成员 clone 后即用，无需各自 init）；`.fengchao/tmp/`（hook 防重标记）已被自动生成的 `.fengchao/.gitignore` 排除。
+先读 `FENGWANG.md`。用简短业务词查现行规则，按需看 `business-context/CONTEXT-INDEX.md` 和来源。用 `fengwang --query "继续"` 查看待办。多个候选应让用户确认。修改前加 `--intent change` 核对例外、上下游与已否决选项。
 
-## PR 约定
+## 交付和评审
 
-建议团队约定：**带业务规则变化的 PR 应包含对应 task-record**。
+- 每次交付运行 `maintain`，明确列出涉及文件。业务变化需写明可观察场景、前后规则、实际依据、验证、下游和未验证风险。
+- 本地用 `check --strict` 和 `check --staged`，PR 使用 [提交范围检查](ci.md)。同一天连续改同一文件也要核对新版本。
+- Claude 的 SessionStart 保存起始提交和已有工作区状态，Stop 仅针对会话新增变化。`remind` 提醒，`strict` 对已确认漏记发出阻断请求，`off` 关闭。未变化的一批内容防重，新的改动重新判断。超时或缺基线时不能据此宣称已覆盖。
+- 其他工具依赖项目规则、命令和 Agent 执行。共享记忆前先检查摘要敏感性、用户确认范围和来源。
 
-- 用 [docs/ci/fengchao-memory-check.yml](ci/fengchao-memory-check.yml) 自动提醒：PR 有代码变更但无记忆变更时自动评论（默认不阻塞合并，团队可自行升级为必需检查）。
-- review 记忆变更时重点看三处：规则条目的"规则"句是否是业务事实（而非实现细节）、"场景"是否可判定、"来源"链接是否指向真实 task-record。
+## 合并冲突
 
-## 新成员 onboarding
-
-新成员接手业务上下文只需读两个文件：
-
-1. `fengchao/FENGWANG.md` — 记忆分层和路由方式；
-2. `fengchao/business-context/CONTEXT-INDEX.md` — 项目全局业务地图。
-
-这本身就是引入 FengChao 的核心收益之一：业务知识不再只存在于老成员脑子里。
-
-## 冲突处理
-
-- 记录文件按 `日期_序号_标题` 命名，多人同日交付极少冲突；冲突时保留双方（序号顺延）。
-- `memory-map.md` 是追加式表格，git 合并冲突直接两边都保留，然后跑 `fengchao-skills compact` 去重重排。
-- domain 文件的规则条目冲突说明两人改了同一条业务规则——这是**真正的业务冲突**，应该当面对齐后用一次 `maintain --change-kind modified` 收敛。
-
-## 多 agent 团队
-
-团队成员用不同 AI 工具（Claude Code / Cursor / Codex）没关系：记忆是共享的 Markdown，五个 surface 的薄入口都指向同一份 `.fengchao/skill/`。各成员可以只 `init --agents` 自己用的工具，宿主注入互不干扰。
-
-相关：[在已有大项目中引入](existing-projects.md) · [CI 集成](ci.md)
+保留双方的任务和来源。若稳定键出现两个现行值，先核对适用范围、生效时间和依据。解决业务冲突后通过 CLI 登记更正。热点属于关注度，不用它判定事实。索引冲突先备份，经 `compact --reindex` 预览核对后再应用。存在待恢复事务时先按 [故障排查](troubleshooting.md) 处理。

@@ -9,11 +9,12 @@
 ## 当前业务规则
 
 ### 规则：发布与分发契约
-- **规则**：工具通过两条对等路径分发：PyPI 包 fengchao-skills（console script 同名，保证 uvx fengchao-skills 一条命令直达；fengchao_skill 包内置完整 skill 资产）与 git clone 源码直跑；运行时零第三方依赖与零遥测是不可破坏的信任承诺。
-- **场景**：干净机器 pip install fengchao-skills 后执行 fengchao-skills init（或免安装 uvx fengchao-skills init），能装出与源码路径完全一致的 .fengchao/skill/ 副本并通过 check；误敲 uvx fengchao 不会装到本项目，文档中绝不出现裸 fengchao 安装命令。
-- **来源**：[2026-07-09_006_r2-pypi-发布准备：包名定为-fengchao-skills-并接入-trusted-publishing-自动发布.md](../../task-records/2026-07-09_006_r2-pypi-发布准备：包名定为-fengchao-skills-并接入-trusted-publishing-自动发布.md)
-- **生效**：2026-07-09
-- **沿革**：[2026-07-09_005_m4-开源发布就绪：双语模板、文档集与打包.md](../../task-records/2026-07-09_005_m4-开源发布就绪：双语模板、文档集与打包.md)
+- **规则**：skills/fengchao-business-memory 是完整独立交付目录。手册、脚本、内联模板、许可和宿主元数据随目录提供。PyPI 包和源码目录同源，运行时只用 Python 标准库且无遥测。研发仓库的记忆、构建缓存和测试不随技能安装。
+- **场景**：在空目录里仅提供独立文件夹即可初始化并使用，复制到目标项目的文件应与同版 wheel 安装一致。
+- **检查**：发布前核对独立目录白名单、版本、模板导出、来源脱敏与安装后内容。
+- **来源**：[2026-12-18_006_独立技能目录与同源分发验收.md](../../task-records/2026-12-18_006_独立技能目录与同源分发验收.md)
+- **生效**：2026-12-18
+- **沿革**：[2026-07-09_006_r2-pypi-发布准备：包名定为-fengchao-skills-并接入-trusted-publishing-自动发布.md](../../task-records/2026-07-09_006_r2-pypi-发布准备：包名定为-fengchao-skills-并接入-trusted-publishing-自动发布.md)、[2026-07-09_005_m4-开源发布就绪：双语模板、文档集与打包.md](../../task-records/2026-07-09_005_m4-开源发布就绪：双语模板、文档集与打包.md)
 
 ## 已废除规则
 

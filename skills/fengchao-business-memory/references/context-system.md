@@ -1,84 +1,24 @@
-# Progressive Business Context
+# 业务地图、版本和适用范围
 
-`business-context/` is the current business truth of the project. It is mutable and optimized for a fresh AI conversation to regain context quickly.
+`business-context/CONTEXT-INDEX.md` 记录项目定位、主流程、领域和主题。按当前问题补资料。首次进入老项目时，先请用户确认关键流程清单，尤其是多年没改过的环节。代码或资料阅读发现的线索先写入 `conversation --unverified`。获得确认后按类别登记 `positioning`、`workflow`、`term`、`entry-point` 或 `file`。不批量扫描生成业务结论。
 
-## Required Structure
+## 业务覆盖
 
-```text
-business-context/
-  CONTEXT-INDEX.md
-  domains/
-  project-facts.md
-  impact-matrix.md
-  debt-registry.md
-```
-
-Optional subdirectories (`architecture/`, `data/`) may be added when the project needs them.
-
-## Rule Entries (domain files)
-
-Each domain file keeps two managed sections: `## 当前业务规则` (current rules) and `## 已废除规则` (retired rules). A current rule is a structured entry keyed by a stable rule name:
+在项目认可的 `coverage.md` 中每行写一个流程，列出角色、条件、例外、动作、结果、依据和状态。`verified` 须有人核实且有项目内可定位来源。其他状态用 `pending` 或 `conflict`。未知填 `?`。把“没有例外”和“尚未确认”区分开。`doctor` 只统计这张清单中已声明且字段、来源完整的行。未知流程的总量无法自动推断。旧项目可按下面的格式逐步补齐。
 
 ```markdown
-### 规则：设计单审核流程
-- **规则**：设计单最终通过必须依次经过主管审核和经理审核。
-- **场景**：设计师提交后，主管一审通过、经理二审通过才进入"已通过"状态；任一级驳回整单退回。
-- **来源**：[task-record 链接]
-- **生效**：YYYY-MM-DD
-- **沿革**：[历任旧版本 task-record 链接，最近的在前]
+| 流程 | 角色 | 条件 | 例外 | 动作 | 结果 | 依据 | 状态 |
+|---|---|---|---|---|---|---|---|
+| 稿件复核 | 主编 | 已定稿 | ? | 双人签字 | 进入排期 | [流程](domains/domain-press.md) | pending |
 ```
 
-Never edit these sections by hand: they are maintained exclusively by `maintain --business-change --change-kind added|modified|removed --rule-name ...` so that one rule name always has exactly one active entry. Terms, preferences, pitfalls, and rejected options do NOT use this format — they live in conversation-records and the debt registry.
+## 现行条目
 
-## project-facts.md
+- 每个 `domains/domain-*.md` 的现行段按“领域 + 规则名”唯一。`project-facts.md` 按全项目事实名唯一。复用稳定名称，`--alias` 增加业务别名，`--topic` 可将多条规则归入同一关注主题。
+- 需要并存的范围单独命名，例如“订单费率”和“订单费率旧合同例外”，后者附 `--scope "2019年前签约"`，同一主题可共享别名。历史合同仍适用时，保留现行例外。禁止用新版覆盖这条例外。
+- `--effective YYYY-MM-DD` 是业务生效日，默认记录日。`--correction` 用于纠正原登记错误，保留前后值和理由。未来提案先写计划。事实更新沿用原名，彻底失效才用 `--retire-fact`。规则废除用 `--change-kind removed`。
+- 改名时优先保留稳定键、添加别名。拆分、合并或跨领域迁移时，在同一来源计划或对话中记清旧名、新名、边界、切换日期。分别登记新条目和不再有效的旧条目，关联同一来源。逐条复查状态，跨命令操作无法整体回滚。
+- `--impact-check "改动时须检查的下游与原因"` 可重复。修改时必须重新核实并传入，缺失会标记待核查。导航、影响矩阵和同领域事实入口引用由 CLI 更新。`debt-registry.md` 人工记录已核实的风险及相对来源链接。
+- 记录文件保存当前变更的前后值、时间、范围、原因和前版链接。回溯某日只依据有版本证据的记录。早期版本已遗失的内容不可从文件名或热度推测。`check` 不验证业务语义或网络可用性。
 
-Registers discrete project facts the user asserted with certainty in conversation: entry points, config
-values, term anchors, code conventions. It answers "what is X in this project" — **not** "what rule governs
-X", which belongs in a domain file.
-
-```markdown
-### 事实：设计单提交审核入口
-- **类别**：entry-point
-- **事实**：POST /liangang/workorder/submitReview
-- **来源**：[对话记录链接]
-- **更新**：YYYY-MM-DD
-- **沿革**：[历任旧来源链接，最近的在前]
-```
-
-Same discipline as domain rules: the fact name is a stable key, at most one active entry per name, and the
-section is maintained exclusively by `conversation --confirmed-fact` / `--retire-fact`. Never edit by hand.
-
-Two limits worth stating plainly:
-
-- **Facts are clues, not guarantees.** `check` does not verify them against source code — the CLI is
-  dependency-free and language-agnostic by design. When a registered fact contradicts the code, the code
-  wins; tell the user the registration is stale.
-- **Scope stops at the mapping.** Register "business name ↔ where it lives". Do not record parameters,
-  field lists, or return shapes — that is a second-rate copy of API docs and will rot faster than it helps.
-
-## CONTEXT-INDEX.md
-
-Must answer:
-
-- What the project does in one paragraph.
-- The main business chain or workflow.
-- Which documents to read first for common request types.
-- Key IDs, entities, states, permissions, or contracts that connect domains.
-- Links to task and changelog indexes for historical traceability.
-
-## Domain Documents
-
-Each `domains/domain-*.md` should contain:
-
-- Domain purpose.
-- Current business rules.
-- Core entry points: UI screens, APIs, services, jobs, tables, or config.
-- Upstream and downstream dependencies.
-- Known risks or historical traps.
-- Links to relevant task records or changelog entries.
-
-## Update Policy
-
-Update context only with stable facts that landed in the project. Do not copy a whole changelog entry into a domain file. Add the smallest business fact that helps a future AI avoid re-asking the user.
-
-If a task is purely technical and does not change business behavior, do not force a business-context update.
+保留人工段落，受管段只通过 CLI 更新。规则来源是任务，确认事实来源是对话。解释、喜好、尚未实施的变更均保留在参考层。

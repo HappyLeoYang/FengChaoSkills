@@ -1,44 +1,6 @@
-# Routing Rules
+# 按问题选择资料
 
-Use these rules after a completed development task to decide which memory files to update.
-
-## Always Update (any delivery, lite or full)
-
-- `changelog/YYYY-MM-DD_NNN_title.md`
-- `changelog/CHANGELOG-INDEX.md`
-- `memory-map.md`
-
-## Additionally Update (full tier only — business meaning present)
-
-- `task-records/YYYY-MM-DD_NNN_title.md`
-- `task-records/TASK-INDEX.md`
-- domain file rule entries via the `maintain` semantic merge (never by hand)
-
-## Update business-context When Stable Business Truth Changed
-
-Update domain context if the task changed:
-
-- Business process, user workflow, state machine, approval flow, or permission rule.
-- API contract, request/response semantics, validation, or error behavior.
-- Data model semantics, persistence rules, identifier meaning, or cross-table copy behavior.
-- Domain-specific calculation, default, fallback, or ordering rule.
-- A historical trap, known limitation, or technical debt that future changes must consider.
-
-## Do Not Update business-context For
-
-- Pure formatting.
-- Internal refactor with identical behavior.
-- Test-only changes that do not document a business rule.
-- Build tooling changes with no product behavior impact.
-- Temporary debugging that did not land.
-
-## Minimal Merge Rule
-
-When context is needed, add the smallest durable fact:
-
-- What is now true.
-- Where it applies.
-- What it depends on or affects.
-- Link to the task record.
-
-Avoid pasting implementation detail unless it is necessary to understand future business behavior.
+1. 从 [蜂王检索](fengwang-system.md) 找现状，查来源和例外。没有唯一答案时说明缺口。
+2. 变更前查影响矩阵、同领域入口、已登记风险、被否决的做法。需要跨域核对时沿实际依赖继续查。自动匹配不能替代业务判断。
+3. 用户明确否决一种做法时，在 `conversation --rejected` 内写清具体范围和原因，每个独立决定尽量单独建记录。仅在用户明确解除该记录中全部否决时，用 `conversation --supersedes "旧对话文件名.md"` 指向旧记录，摘要说明原因。若只解除部分，另行列出仍有效的限制并重新核实。
+4. 发生交付时按 [生命周期](lifecycle.md) 选择 lite 或 full。只更新与该交付有关的业务条目。切勿为填满模板捏造证据。

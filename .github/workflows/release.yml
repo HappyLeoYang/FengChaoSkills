@@ -40,5 +40,10 @@ jobs:
           python3 -m pip install --upgrade build
           python3 -m build
 
+      - name: Verify release contents
+        run: |
+          python3 -B tests/evaluate.py --final
+          python3 -B tests/distribution.py --wheel dist/*.whl --sdist dist/*.tar.gz
+
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1

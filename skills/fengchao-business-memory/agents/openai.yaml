@@ -1,5 +1,5 @@
 interface:
-  display_name: "FengChao Business Memory"
-  short_description: "Route and maintain project business memory"
+  display_name: "蜂巢 · FengChao Business Memory"
+  short_description: "查找项目现行规则、历史证据、变更影响和共享热点，延续业务记忆"
   brand_color: "#D97706"
-  default_prompt: "Use $fengchao-business-memory to route project memory with FengWang or maintain plan, conversation, task, changelog, and business context records."
+  default_prompt: "Use $fengchao-business-memory to resume this project, find relevant current rules and evidence, and record only confirmed decisions or actual deliveries."

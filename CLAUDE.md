@@ -37,15 +37,16 @@ CLI 子命令与记忆写入的对应关系（核心业务规则）：
 | 子命令 | 写入 | 语义 |
 |--------|------|------|
 | `init` | 全部脚手架 | `--agents` 选 surface；`--memory-only` 只建记忆；默认注册 Claude Code hooks |
-| `fengwang --query` | 只读 | 词级打分 + IDF + 时间衰减路由，输出有 4KB 字节预算 |
-| `plan` / `conversation` | 参考层 + memory-map | 历史参考，**不是**当前业务事实 |
+| `fengwang --query` | 只读 | 按现行条目、历史和改动影响路由，带领域和共享热点，文本与 JSON 默认为 4096 字节 |
+| `plan` / `conversation` | 参考层 + 索引 | 默认只供参考。明确授权的 `--confirmed-fact` 登记现行事实与前后版本 |
+| `hotspot` | 共享主题与交接 | 默认只读。`--topic` 显式登记关注和待办，无身份推断 |
 | `maintain` | 证据层（分档） | lite（无 `--business-change`）只写 changelog；full 走 task-record + **B4 语义合并**（`--change-kind added/modified/removed` + `--rule-name` 稳定 key，先验证后写入，失败不留半成品） |
-| `check` | 只读 | `--warn` 恒 0 / `--strict` 要求 git 变更当天有 changelog / `--format json` 诊断信封（code 登记于 DESIGN.md 附录 C） |
+| `check` | 只读 | `--warn` 恒 0 / `--strict` 核对工作区文件与交付版本，`--staged` 和 `--base` 分别核对暂存及提交范围 / `--format json` 诊断信封（code 登记于 DESIGN.md 附录 C） |
 | `enable/disable/uninstall/status` | 生命周期 | disable→enable 逐字节还原；uninstall 永不碰记忆根 |
-| `hook session-start/stop-gate` | 只读 + `.fengchao/tmp/` 防重标记 | B1 硬门禁，hook_mode: remind/strict/off |
+| `hook session-start/stop-gate` | 只读业务记忆 + `.fengchao/tmp/` 会话基线和防重标记 | B1 硬门禁，hook_mode: remind/strict/off |
 | `migrate/archive/compact/plan-status/doctor/upgrade` | 维护类 | 全部不改写记忆内容语义（红线 5、8） |
 
-CLI 以**当前工作目录**为目标项目根，配置读 `.fengchao/config.yaml`（手写逐行解析，只支持扁平 `key: "value"`）。`memory_root` 键缺失 = 老布局（兼容读取，`migrate` 迁移）。
+`init` 使用当前工作目录，维护与检索命令从项目内向上定位配置，配置读 `.fengchao/config.yaml`（手写逐行解析，只支持扁平 `key: "value"`）。`memory_root` 键缺失 = 老布局（兼容读取，`migrate` 迁移）。
 
 ### 关键不变量（改代码前必读）
 
@@ -72,7 +73,7 @@ CLI 以**当前工作目录**为目标项目根，配置读 `.fengchao/config.ya
 <!-- FENGCHAO-BUSINESS-MEMORY:START -->
 ## FengChaoSkills 业务记忆
 
-- 新会话先读 `fengchao/FENGWANG.md`，按 `fengchao/memory-map.md` 路由最小必要上下文。
+- 新会话先读 `fengchao/FENGWANG.md`，用 `python3 skills/fengchao-business-memory/scripts/fengchao.py fengwang --query "主题"` 按需检索。改动前加 `--intent change`。
 - 触发边界：仅真实开发交付后维护记忆；讨论、Plan 模式、只读分析不写 task-records/changelog。
 - 交付后执行 `python3 skills/fengchao-business-memory/scripts/fengchao.py maintain ...`；完整规则见 `skills/fengchao-business-memory/SKILL.md`，读取并遵循。
 <!-- FENGCHAO-BUSINESS-MEMORY:END -->

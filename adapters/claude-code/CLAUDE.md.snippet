@@ -1,7 +1,7 @@
 <!-- FENGCHAO-BUSINESS-MEMORY:START -->
-## FengChaoSkills 业务记忆
+## 蜂巢业务记忆
 
-- 新会话先读 `fengchao/FENGWANG.md`，按 `fengchao/memory-map.md` 路由最小必要上下文。
-- 触发边界：仅真实开发交付后维护记忆；讨论、Plan 模式、只读分析不写 task-records/changelog。
-- 交付后执行 `python3 .fengchao/skill/scripts/fengchao.py maintain ...`；完整规则见 `.fengchao/skill/SKILL.md`，读取并遵循。
+- 遵循 `.fengchao/skill/SKILL.md`。先读 `fengchao/FENGWANG.md`，用 `python3 .fengchao/skill/scripts/fengchao.py fengwang --query "主题"` 检索，按需读前 3 条来源。
+- 修改前用 `--intent change` 查影响与否决。只读查询不写记忆。分开记录计划、已确认事实和实际交付。
+- 交付后用 `maintain` 登记证据、验证结果与变更文件，再运行 `check`。
 <!-- FENGCHAO-BUSINESS-MEMORY:END -->

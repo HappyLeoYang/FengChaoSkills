@@ -2,23 +2,22 @@
 # 红线：运行时零第三方依赖；zero telemetry。版本号与 fengchao.py 的 __version__ 保持一致（CI 校验）。
 
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "fengchao-skills"
-version = "0.3.0"
-description = "Agent 无关的项目业务事实账本：基于 Markdown + Git 的 AI 会话业务记忆工具包（零依赖、零遥测）"
+version = "0.4.0"
+description = "跨 Agent 项目业务记忆，按需检索现行规则、历史版本、变更影响和共享热点"
 readme = "README.md"
 requires-python = ">=3.9"
-license = { text = "MIT" }
+license = "MIT"
 authors = [{ name = "liuzhu" }]
 keywords = ["ai", "agent", "memory", "business-memory", "claude-code", "cursor", "codex", "opencode"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Console",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.9",
@@ -42,6 +41,7 @@ fengchao-skills = "fengchao_skill.scripts.fengchao:main"
 [tool.setuptools]
 # 把 skill 目录整体作为包发布，SKILL.md 与 references/ 随 wheel 分发，
 # 保证 `uvx fengchao-skills init` 也能安装完整 skill 副本。
+include-package-data = false
 packages = ["fengchao_skill", "fengchao_skill.scripts"]
 
 [tool.setuptools.package-dir]
@@ -49,4 +49,4 @@ packages = ["fengchao_skill", "fengchao_skill.scripts"]
 "fengchao_skill.scripts" = "skills/fengchao-business-memory/scripts"
 
 [tool.setuptools.package-data]
-"fengchao_skill" = ["SKILL.md", "references/*.md", "agents/*.yaml"]
+"fengchao_skill" = ["SKILL.md", "LICENSE", "references/*.md", "agents/*.yaml"]

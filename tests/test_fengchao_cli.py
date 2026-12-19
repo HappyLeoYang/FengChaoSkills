@@ -399,19 +399,19 @@ class ConfirmedFactTests(unittest.TestCase):
                 project, "conversation",
                 "--title", "审核链路澄清", "--domain", "workorder",
                 "--summary", "用户澄清设计单提交审核的入口。",
-                "--confirmed-fact", "设计单提交审核入口=POST /liangang/workorder/submitReview",
+                "--confirmed-fact", "设计单提交审核入口=POST /example/workorder/submitReview",
                 "--fact-kind", "entry-point",
             )
             run_cli(
                 project, "conversation",
                 "--title", "接口迁移", "--domain", "workorder",
                 "--summary", "用户说明接口已迁移到 v2。",
-                "--confirmed-fact", "设计单提交审核入口=POST /liangang/workorder/v2/submitReview",
+                "--confirmed-fact", "设计单提交审核入口=POST /example/workorder/v2/submitReview",
             )
             doc = self.facts_doc(project)
             self.assertEqual(1, doc.count("### 事实：设计单提交审核入口"))
             self.assertIn("v2/submitReview", doc)
-            self.assertNotIn("- **事实**：POST /liangang/workorder/submitReview", doc)
+            self.assertNotIn("- **事实**：POST /example/workorder/submitReview", doc)
             # 未显式给 --fact-kind 时沿用旧类别，不被洗成 general
             self.assertIn("- **类别**：entry-point", doc)
             # 保链不保文：旧来源转入沿革
@@ -489,11 +489,11 @@ class ConfirmedFactTests(unittest.TestCase):
             run_cli(
                 project, "conversation",
                 "--title", "入口", "--domain", "workorder", "--summary", "s",
-                "--confirmed-fact", "设计单提交审核入口=POST /liangang/workorder/submitReview",
+                "--confirmed-fact", "设计单提交审核入口=POST /example/workorder/submitReview",
             )
             result = run_cli(
                 project, "fengwang",
-                "--query", "http://1.15.77.161:8089/liangang/workorder/submitReview 这个接口是干嘛的",
+                "--query", "https://api.example.org/example/workorder/submitReview 这个接口是干嘛的",
             )
             self.assertIn("project-facts.md", result.stdout.splitlines()[1])
 
@@ -590,11 +590,16 @@ class FengwangRoutingTests(unittest.TestCase):
             result = run_cli(project, "fengwang", "--query", "设计单审核")
             lines = [l for l in result.stdout.splitlines() if l and l[0].isdigit()]
             self.assertTrue(lines)
+            self.assertIn("current/context/design", lines[0])
+            self.assertIn("设计单审核流程", lines[0])
+            self.assertIn("两级审核。", lines[0])
             self.assertIn("设计单两级审核", lines[0])
             self.assertNotIn("订单导出", lines[0])
 
             # 预算截断（C1）：极小预算下输出行数受限且明示截断
+            maintain_full(project, "设计单审核例外", "补录单需核对归档。", "added", "设计单审核补录")
             result = run_cli(project, "fengwang", "--query", "设计单审核", "--budget", "300")
+            self.assertLessEqual(len(result.stdout.encode()), 300)
             self.assertIn("已截断", result.stdout)
 
             result = run_cli(project, "fengwang", "--query", "设计单审核", "--format", "json")
@@ -694,7 +699,8 @@ class HookTests(unittest.TestCase):
             # 纯记忆目录变更不触发
             run_git(project, "add", "-A")
             run_git(project, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-m", "init")
-            (project / "fengchao" / "memory-map.md").open("a").write("| x |\n")
+            with (project / "fengchao" / "memory-map.md").open("a") as index:
+                index.write("| x |\n")
             result = run_cli(project, "hook", "stop-gate", stdin_text=json.dumps({"session_id": "s2"}))
             self.assertEqual("", result.stdout.strip())
 

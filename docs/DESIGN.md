@@ -1,7 +1,7 @@
 # FengChaoSkills 产品设计与开发总体规划
 
-> 版本：v1.3
-> 日期：2026-07-09
+> 设计修订 v1.5，对应产品 v0.4.0
+> 修订日 2026-12-18
 > 性质：本文档是 FengChaoSkills 从 demo 走向成熟开源项目的总设计文档。任何后续开发者应先读本文档，再读 `CLAUDE.md` 和 `skills/fengchao-business-memory/` 下的规则文件。
 > 读者：项目维护者、后续参与开发的工程师、（部分章节）未来的开源贡献者。
 
@@ -14,6 +14,18 @@
 | v1.2 | 2026-07-09 | 蓝图 → 现状：M1–M4 全部开发任务已实现并通过测试（v0.2.0），新增第七部分实施状态；1.6 的现状盘点保留作为历史记录，其所列缺失项均已解决 |
 | v1.3 | 2026-07-09 | R2 核查：PyPI 名 `fengchao` 已被占用，包名与 console script 定为 `fengchao-skills`（决策记录见 release-plan.md 第 10 条），同步 D4 与 4.2/4.4 的安装命令 |
 | v1.4 | 2026-08-23 | F-007 确凿事实登记（v0.3.0）：新增第六种记忆模式与 `business-context/project-facts.md` 受管文件；`conversation --confirmed-fact/--retire-fact` 打通"用户明确确认"这条既有晋升路径的写入通道；红线 9 扩展覆盖事实名，新增红线 10（确凿性门槛）；附录 C 登记 `invalid_fact_format`/`fact_not_found` |
+| v1.5 | 2026-12-18 | 交付单元、业务版本、共享热点、交接、按需检索、质量诊断、可回退索引修复和文件版本覆盖。详见下方 v0.4 契约 |
+
+## v0.4 当前实现契约
+
+本文后续的初版蓝图与历史里程碑保留其原始背景。在存在差异的地方，以本节、[开发计划](v0.4.0-plan.md)、[独立技能说明](../skills/fengchao-business-memory/SKILL.md) 和 [验收报告](v0.4.0-acceptance.md) 为准。
+
+1. **交付边界**　研发仓库产出一个可独立运行的 `skills/fengchao-business-memory/`。运行时只需 Python 3.9+ 标准库和项目资料。Git 提供可选的文件检查与协作。`FENGWANG.md` 是短入口。只有用户请求安装或维护才写项目。`init` 以当前目录为准，已安装命令可以在项目内向上定位配置。
+2. **证据与时间**　每个领域内规则名唯一，事实名在项目内唯一。需要并存的例外用独立稳定名称、范围与可选共享主题。业务变更保留生效时间、处理原因、前后值和来源。纠错保留原版本证据，`--as-of` 按每个键的生效日期与记录次序还原。旧版无版本证据时不推算。计划、否决、发布结果和现行条目分层。维护推广到已确认的非代码成果。
+3. **读取**　`current`、`history` 和 `change` 各有不同的证据需求。主题导航可按名称或别名直达领域文件，现行内容始终回到实际条目核对。否决和失效线索单独索引。缺少导航时直接读现行段。历史回退保留 memory-map。文本与 JSON 的完整响应均以 UTF-8 字节计算，默认上限 4096。常规预算保留来源、状态与可打开路径，极小预算以合法 JSON 为先。
+4. **共享热点**　项目以领域和稳定主题记录关注，不识别个人。短期与长期半衰期为 7 和 60 天，权重 0.7 与 0.3。先命中业务词，再有限加分。`--focus` 仅限本次。查询、自动注入和 AI 复读不更新。`handoff.md` 独立留待办。详见 [计算和去重](../skills/fengchao-business-memory/references/attention.md)。
+5. **质量与写入**　`check` 报结构和归属错误，`doctor` 报质量缺口，`status` 分开统计。流程范围由项目声明。`MemoryEdit` 先合并并核对，再以本地清单和逐文件替换提交。写入中断可用 `compact --recover` 预览恢复。`compact --reindex` 默认预览，显式 `--apply` 生成可恢复备份。后续人工修改受保护。
+6. **交付覆盖**　v0.4 取消按日期推断已记账的做法。Claude 钩子按会话起点比较变更，止于本次新增变化。防重依据是未覆盖文件与内容。`maintain` 成功后记录文件摘要，默认仅在范围清楚时推断单一变更。`check --strict`、`--staged`、`--base REF` 分别核对工作区、暂存和提交范围。临时摘要保留最多七天的有效期，正常维护时清理，不共享。无 Git、缺可靠证据或超时须区分未知。详见 [CI](ci.md)。
 
 ---
 
@@ -658,8 +670,8 @@ uvx fengchao-skills uninstall
 |------|----------|------|------|
 | `missing_required_file` | error | check | 必需脚手架文件缺失 |
 | `broken_link` | error | check | Markdown 链接指向不存在的文件 |
-| `missing_task_record_for_changes` | error/warning | check --strict / --warn | 有项目 git 变更但当天无 task-record（lite 交付按 B5 放宽为查 changelog） |
-| `missing_changelog_for_changes` | error/warning | 同上 | 有项目 git 变更但当天无 changelog |
+| `missing_task_record_for_changes` | error/warning | check --strict / --warn | 历史兼容代码，v0.4 以交付日志覆盖为准 |
+| `missing_changelog_for_changes` | error/warning | 同上 | 项目有未覆盖变更，缺少交付日志 |
 | `rule_already_exists` | error | maintain (B4 added) | 规则名已存在，应用 modified 或换名 |
 | `rule_not_found` | error | maintain (B4 modified/removed) | 规则名不存在，附最相近候选清单 |
 | `invalid_fact_format` | error | conversation (F-007 `--confirmed-fact`) | 事实入参不是 `名称=值` 格式 |
@@ -670,3 +682,25 @@ uvx fengchao-skills uninstall
 | `legacy_layout` | info | status/doctor | 检测到老布局，建议 migrate |
 | `legacy_context_entry` | info | doctor | 检测到老式追加条目，建议人工整理为规则条目 |
 | `version_drift` | info | status/doctor | 项目内 skill 副本版本落后于 CLI 版本 |
+
+### v0.4.0 增量诊断登记
+
+| code | severity | 来源 | 含义 |
+|---|---|---|---|
+| duplicate_current | error | check / 维护 / 路由 | 同一稳定键有多个现行条目 |
+| invalid_source | error | check / 维护 | 受管条目的来源缺失或指向错误类型 |
+| invalid_memory_input | error | 维护 | 无法安全表示的输入、作用域或日期 |
+| index_gap | warning | doctor | 条目缺导航或索引记录不完整 |
+| empty_context | warning | doctor | 已有业务内容但关键项目说明仍空缺 |
+| incomplete_evidence | warning | doctor | 任务缺证据、验证或可观察场景 |
+| possible_duplicate | warning | doctor | 疑似同义规则，需人工判断 |
+| stale_anchor | warning | doctor | 已登记项目内文件不存在 |
+| missing_impact_source | warning | doctor | 影响关系缺来源 |
+| incomplete_coverage | warning | doctor | 已声明的业务范围尚未梳理或存在待核实项 |
+| coverage_unknown | warning | check / status / hook | 无法可靠判断交付覆盖范围 |
+| uncovered_changes | error | check / hook | 新改动没有相应交付记录 |
+| write_conflict | error | 维护 | 并发变更、事务失败或恢复冲突 |
+| recovery_required | error | check / doctor / 维护 | 存在中断的写入，需核对后恢复 |
+| unsafe_managed_block | error | 维护 | 无法安全识别自动维护区域 |
+| ambiguous_match | warning | fengwang | 同名领域或适用范围不明确 |
+| index_fallback | warning | fengwang / doctor | 树状导航不可用，回退到源记录 |

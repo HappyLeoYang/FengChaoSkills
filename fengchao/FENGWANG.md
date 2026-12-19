@@ -1,28 +1,9 @@
-# FengWang 蜂王入口
+# 蜂王 · FengChaoSkills
 
-> 本文件是新 AI 会话理解 FengChaoSkills 的统一入口。先读本文件，再按 `memory-map.md` 路由到最小必要上下文。
-> 最后更新：2026-07-09
+> 项目记忆入口 · 2026-12-18
 
-## 记忆分层
-
-| 类型 | 目录 | 语义 |
-|------|------|------|
-| 当前事实 | `business-context/` | 当前稳定业务真相 |
-| 已落地任务 | `task-records/` | 已交付开发任务的业务意图、最终方案和证据 |
-| 变更历史 | `changelog/` | 已落地代码、配置、数据库等变更历史 |
-| 计划方案 | `plan-records/` | Plan 模式或方案阶段产物，不代表已落地事实 |
-| 对话记忆 | `conversation-records/` | 用户解释过的业务背景、偏好、术语和边界 |
-
-## 新需求处理流程
-
-1. 读取本文件和 `memory-map.md`。
-2. 根据用户需求中的业务词、接口、页面、数据表、状态或权限线索定位相关记录。
-3. 路由结果先读前 3 条；优先读取当前事实，再读取相关对话、计划、任务和 changelog。
-4. 如果记录冲突，以 `business-context` 为当前事实；`task-records/changelog` 为落地证据；`plan-records/conversation-records` 为历史参考。
-5. 不全量读取所有记录，优先读取 FengWang 路由出的 8-12 个文件（输出有字节预算）。
-
-## 维护规则
-
-- Plan 产出后维护 `plan-records/` 和 `memory-map.md`，不写 changelog，不写业务真相。
-- 有长期价值的用户业务解释维护 `conversation-records/` 和 `memory-map.md`。
-- 真实开发完成后维护 `task-records/`、`changelog/`，必要时更新 `business-context/` 和 `memory-map.md`。
+1. 用项目 CLI 执行 `fengwang --query "主题"`。追溯用 `--intent history` 或 `--as-of YYYY-MM-DD`，改动前用 `--intent change`。先看最相关的 1–3 条和来源。
+2. 只能读文件时，从[业务地图](business-context/CONTEXT-INDEX.md)进入领域、主题、适用范围和证据。按需查 `memory-map.md` 的历史索引。已声明的流程见业务目录下的 `coverage.md`。
+3. 现行规则和已确认事实见 `business-context/`，交付证据见 `task-records/` 和 `changelog/`。`plan-records/` 保存方案，`conversation-records/` 保存解释与否决。缺少证据请明说。
+4. 用 `hotspot` 查看项目共享主题和下一步。多项待办请先确认继续哪项。热度只辅助排序。只读请求不升温。
+5. 按实际事件登记确认、变更与交付。保留依据、例外和旧版本。写入后运行 `check`。

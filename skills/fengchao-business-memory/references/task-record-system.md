@@ -1,6 +1,6 @@
 # Task Records
 
-`task-records/` stores immutable records of completed development tasks. It preserves why a business rule changed and how it was implemented.
+`task-records/` stores immutable records of completed project deliveries. It preserves why a business rule changed and how it was implemented.
 
 ## Required Fields
 
