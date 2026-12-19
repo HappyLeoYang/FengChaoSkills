@@ -36,7 +36,7 @@
 
 - [distribution](domains/domain-distribution.md) · 发布与分发契约
 - [general](project-facts.md) · 事实登记确凿性阈值
-- [installer](domains/domain-installer.md) · 低侵入安装契约
+- [installer](domains/domain-installer.md) · 低侵入安装契约、多工具接入与客户端导入 / Agent 接入 / 客户端技能
 - [memory](domains/domain-memory.md) · 确凿事实登记、项目共享热点 / 记忆热点
 - [memory-model](domains/domain-memory-model.md) · 真相层唯一现行原则、migrate 链接改写边界、maintain 来源链接归一契约、历史记忆兼容与来源校验
 - [reliability](domains/domain-reliability.md) · 记忆维护硬门禁

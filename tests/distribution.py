@@ -100,9 +100,21 @@ def exercise(path, command):
     assert run("--version").strip() == "fengchao " + version
     run("fengwang", "--query", "外稿", status=1)
     assert original == files(path)
-    run("init", "--agents", "codex,agents,claude,cursor,opencode", "--project-name", "独立验收",
+    run("init", "--agents", "all", "--project-name", "独立验收",
         "--memory-root", "项目 记忆", "--language", "en")
     assert json.loads((path/"opencode.json").read_text())["instructions"] == ["AGENTS.md", "项目 记忆/FENGWANG.md"]
+    catalog = json.loads(run("agents", "--format", "json", installed=True))["agents"]
+    assert {row["id"] for row in catalog if row["state"] == "configured"} == {
+        "codex", "claude-code", "opencode", "cursor", "agents", "antigravity",
+        "deepseek-harness", "kimi-code", "zcode", "qoder", "pi",
+    }
+    assert {row["id"] for row in catalog if row["state"] == "manual_import"} == {"claude-app", "kimi"}
+    for client, folder in (("claude", "claude-app"), ("kimi", "kimi")):
+        package = path.parent / f"{path.name}-{client}.zip"
+        run("export-client", client, "--out", str(package))
+        with zipfile.ZipFile(package) as archive:
+            assert archive.namelist() == ["fengchao-business-memory/SKILL.md"]
+            assert archive.read(archive.namelist()[0]) == (ROOT/"adapters"/folder/"SKILL.md").read_bytes()
     installed = files(path/".fengchao/skill")
     hosts = {k:v for k,v in files(path).items() if not k.startswith((".fengchao/", "项目 记忆/"))}
     (path/"nested").mkdir()

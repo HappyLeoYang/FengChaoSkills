@@ -13,12 +13,15 @@ python3 "$FC" status
 
 | 参数 | 适用情况 |
 |---|---|
-| `--agents claude,codex,cursor,opencode,agents` | 按需选择多种工具，省略时自动探测已有目录 |
+| `--agents all` | 接入所有项目工具，显示普通客户端导入地址 |
+| `--agents codex,claude-code,kimi-code,pi` | 按需选择多种工具，省略时自动探测已有项目文件 |
 | `--memory-only` | 只建记忆和配置，后续令 `FC="$SKILL/scripts/fengchao.py"` |
-| `--no-hooks` | 不安装 Claude 会话钩子 |
+| `--no-hooks` | 不安装 Claude Code 会话钩子 |
 | `--hook-mode remind` | 默认提醒，另有 `strict` 与 `off` |
 | `--language en` | 英文记忆模板 |
 | `--memory-root notes` | 自定义项目内目录，默认 `fengchao` |
+
+已有项目用 `uvx fengchao-skills upgrade --agents all` 追加全部入口。普通 Claude 和 Kimi 可以直接[导入各自的技能](agents.md)，无需先在电脑上安装 CLI。
 
 `.fengchao/` 放工具和设置，`fengchao/` 放用户资料。已有项目用 [接入指南](existing-projects.md)。首次安装只搭建结构。
 

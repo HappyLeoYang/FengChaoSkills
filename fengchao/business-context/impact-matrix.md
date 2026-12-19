@@ -12,6 +12,8 @@
 - [distribution / 发布与分发契约](domains/domain-distribution.md) → 发布前核对独立目录白名单、版本、模板导出、来源脱敏与安装后内容。 [来源](../task-records/2026-12-18_006_独立技能目录与同源分发验收.md)
 - [installer / 低侵入安装契约](domains/domain-installer.md) → 复核目录含空格、用户文件、撤销操作、双语存量和默认卸载。 [来源](../task-records/2026-12-18_005_按所选工具安装和保留用户入口.md)
 - [installer / 低侵入安装契约](domains/domain-installer.md) → 比较独立目录与 wheel 安装的入口和命令行为。 [来源](../task-records/2026-12-18_005_按所选工具安装和保留用户入口.md)
+- [installer / 多工具接入与客户端导入](domains/domain-installer.md) → 核对各工具官方查找路径、名称兼容、共享入口唯一性、用户自有配置、禁用状态及重复安装的对称卸载。 [来源](../task-records/2026-12-19_002_v0.4.2-跨工具接入与独立客户端技能.md)
+- [installer / 多工具接入与客户端导入](domains/domain-installer.md) → 比较升级前后的记忆文件与查询结果，验证导入包只有相应说明，区分本地配置、客户端加载和实际授权。 [来源](../task-records/2026-12-19_002_v0.4.2-跨工具接入与独立客户端技能.md)
 - [memory / 项目共享热点](domains/domain-memory.md) → 复查纯查询前后目录一致、去重、冷却与再次提及。 [来源](../task-records/2026-12-18_003_按项目共享关注主题和交接事项.md)
 - [memory / 项目共享热点](domains/domain-memory.md) → 删除热度后核对历史和已确认待办仍可找回。 [来源](../task-records/2026-12-18_003_按项目共享关注主题和交接事项.md)
 - [memory-model / 真相层唯一现行原则](domains/domain-memory-model.md) → 修改前核对现行段、例外与来源，修改后复查沿革、业务地图和影响清单。 [来源](../task-records/2026-12-18_001_保留每次业务变更的前后依据.md)

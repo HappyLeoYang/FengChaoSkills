@@ -7,7 +7,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fengchao-skills"
-version = "0.4.1"
+version = "0.4.2"
 description = "跨 Agent 项目业务记忆，按需检索现行规则、历史版本、变更影响和共享热点"
 readme = "README.md"
 requires-python = ">=3.9"

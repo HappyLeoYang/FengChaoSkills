@@ -13,6 +13,7 @@ description: Retrieve and maintain shared project memory with FengChao (蜂巢).
 - 配置见 `.fengchao/config.yaml`。`memory_root` 默认是 `fengchao`。先读记忆根中的 `FENGWANG.md`。旧布局从 `fengwang/FENGWANG.md` 进入。已停用时尊重停用状态。
 - 未初始化的只读请求直接分析已有资料，说明记忆缺口。用户要求安装时，从目标目录运行 `python3 "/absolute/path/to/fengchao-business-memory/scripts/fengchao.py" init --project-name "项目名"`。Python 3.9+，无需第三方包。`--memory-only` 只建记忆和配置。详见 [安装与恢复](references/operations.md)。
 - 只能读文件时，按 `FENGWANG.md` → `business-context/CONTEXT-INDEX.md` → “领域、主题、适用范围” → 证据逐步展开。`handoff.md` 保存待办，`memory-map.md` 可按关键词搜索。缺文件或无权写入时说明限制。
+- 更换工具时，`FC agents` 可只读查看入口。普通 Claude、Kimi 使用单独的导入包。只有聊天或附件时按可见证据回答，需要交接的变更列为待写回草稿，不声称已同步到原项目。
 
 ## 开始一轮对话
 

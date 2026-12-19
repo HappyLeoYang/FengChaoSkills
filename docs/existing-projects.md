@@ -21,11 +21,13 @@
 uvx fengchao-skills upgrade
 ```
 
-在升级输出中查看目标版本。若需要指定版本，可直接用 `uvx fengchao-skills@0.4.1 upgrade`。升级完成即可继续使用。`check`、`doctor` 和 `compact --reindex` 是按需检查与维护操作。
+上面的命令保留已选工具。要在升级时接入所有工具，直接改用 `uvx fengchao-skills upgrade --agents all`，两条命令任选一条。只追加个别工具可将 `all` 换成 `kimi-code,pi` 等名称。普通 Claude 和 Kimi 需在对应客户端[单独导入](agents.md)。
+
+在升级输出中查看目标版本。若需要指定版本，可直接用 `uvx fengchao-skills@0.4.2 upgrade`。升级完成即可继续使用。`check`、`doctor` 和 `compact --reindex` 是按需检查与维护操作。
 
 ### 通过独立技能目录升级
 
-[下载 v0.4.1 独立压缩包](https://github.com/HappyLeoYang/FengChaoSkills/releases/download/v0.4.1/fengchao-business-memory-v0.4.1.zip)并解压。以下 `CLI` 指向刚解压的新版脚本。
+[下载 v0.4.2 独立压缩包](https://github.com/HappyLeoYang/FengChaoSkills/releases/download/v0.4.2/fengchao-business-memory-v0.4.2.zip)并解压。以下 `CLI` 指向刚解压的新版脚本。
 
 ```bash
 CLI="/path/to/fengchao-business-memory/scripts/fengchao.py"

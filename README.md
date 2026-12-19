@@ -9,17 +9,17 @@
 
 **这里是研发仓库。** 可以独立拿走的产品是 [skills/fengchao-business-memory/](skills/fengchao-business-memory/)。只需这一份目录。仓库根的 `fengchao/` 记录开发蜂巢自身的经历，`tests/`、`docs/` 和导出的 `templates/`、`adapters/` 用于研发和验收。
 
-**v0.4.1** · [下载独立技能目录](https://github.com/HappyLeoYang/FengChaoSkills/releases/download/v0.4.1/fengchao-business-memory-v0.4.1.zip) · [版本说明](https://github.com/HappyLeoYang/FengChaoSkills/releases/tag/v0.4.1) · [旧项目兼容说明](docs/existing-projects.md) · [v0.4.0 验收报告](docs/v0.4.0-acceptance.md)
+**v0.4.2** · [独立技能目录](https://github.com/HappyLeoYang/FengChaoSkills/releases/download/v0.4.2/fengchao-business-memory-v0.4.2.zip) · [Claude 导入包](https://github.com/HappyLeoYang/FengChaoSkills/releases/download/v0.4.2/fengchao-claude-v0.4.2.zip) · [Kimi Work 导入包](https://github.com/HappyLeoYang/FengChaoSkills/releases/download/v0.4.2/fengchao-kimi-v0.4.2.zip) · [版本说明](https://github.com/HappyLeoYang/FengChaoSkills/releases/tag/v0.4.2)
 
 ## 已有项目升级
 
-在已有 `.fengchao/config.yaml` 的项目根目录执行。升级会更新工具副本和已接入的宿主入口，保留现有业务记忆。建议先备份工具和宿主配置。
+在已有 `.fengchao/config.yaml` 的项目根目录，**升级并接入全部工具**只需执行一次。
 
 ```bash
-uvx fengchao-skills upgrade
+uvx fengchao-skills upgrade --agents all
 ```
 
-v0.4.1 可以继续使用来源明确、仅分类有差异的旧规则。旧任务缺少辅助计划也会提示警告。两种情况都能继续查找、维护和重建索引。升级无需重建索引，详见[旧项目升级指南](docs/existing-projects.md)。没有 `uvx` 时，可以解压上面的独立技能目录，用其中的新版脚本执行 `upgrade`。
+只更新已选工具，继续用原来的 `uvx fengchao-skills upgrade`。两种方式都保留原业务记忆，无需重建索引。`all` 会增加项目入口并沿用原钩子设置。普通 Claude 和 Kimi 还需在客户端导入。详见[接入指南](docs/agents.md)和[旧项目升级与回退](docs/existing-projects.md)。
 
 ## 在目标项目开始
 
@@ -64,11 +64,15 @@ python3 "$FC" status
 
 | 宿主 | 本目录提供的接入方式 |
 |---|---|
-| Claude Code | 薄入口和命令。可选 SessionStart 路由提示、Stop 交付检查 |
+| Codex、Antigravity、DeepSeek Harness、Kimi Code、ZCode、Pi、通用 AGENTS.md | 共用项目指令和 `.agents/skills/` 中的一个入口 |
+| Claude Code | `CLAUDE.md`、技能和命令。可选 SessionStart 路由提示、Stop 交付检查 |
 | Cursor | 项目规则与 `route / remember / status` 命令 |
 | OpenCode | 项目命令与按需读取的指令入口。已有自定义配置时给出合并提示 |
-| Codex、其他使用 AGENTS.md 的 Agent | 项目指令块和技能入口 |
+| Qoder | `AGENTS.md` 与 `.qoder/skills/` 项目技能 |
+| Claude、Kimi | 分别导入上方对应技能，或向 Kimi 发送[技能地址](https://github.com/HappyLeoYang/FengChaoSkills/tree/v0.4.2/adapters/kimi)。按实际授权读取资料，无权写回时给出交接草稿 |
 | 文件阅读器或终端 | 从 `FENGWANG.md` 逐层查阅，或直接运行 CLI |
+
+`uvx fengchao-skills agents` 只读列出项目入口、需核对的文件和下载地址。客户端导入包只含操作说明。请按需提供已脱敏的查询结果或授权文件夹。[查看各工具的具体用法](docs/agents.md)。
 
 自动化取决于宿主和 Agent 是否执行相应流程。没有 Git 也能维护业务记忆。Git 只用于可选的变更检查与团队协作。CLI 仅使用 Python 标准库，离线运行、无遥测。向外部 AI 提供资料或同步仓库时，按团队的数据边界审查摘要。
 

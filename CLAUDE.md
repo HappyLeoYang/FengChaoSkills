@@ -37,6 +37,7 @@ CLI 子命令与记忆写入的对应关系（核心业务规则）：
 | 子命令 | 写入 | 语义 |
 |--------|------|------|
 | `init` | 全部脚手架 | `--agents` 选 surface；`--memory-only` 只建记忆；默认注册 Claude Code hooks |
+| `agents` / `export-client` | 只读查看 / 写指定的新文件 | 列出项目入口与客户端导入地址。Claude 和 Kimi 导出只含内置说明，禁止收集项目文件 |
 | `fengwang --query` | 只读 | 按现行条目、历史和改动影响路由，带领域和共享热点，文本与 JSON 默认为 4096 字节 |
 | `plan` / `conversation` | 参考层 + 索引 | 默认只供参考。明确授权的 `--confirmed-fact` 登记现行事实与前后版本 |
 | `hotspot` | 共享主题与交接 | 默认只读。`--topic` 显式登记关注和待办，无身份推断 |

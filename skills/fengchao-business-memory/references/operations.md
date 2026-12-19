@@ -2,9 +2,11 @@
 
 从目标项目根目录执行。保留整个技能目录，`scripts/fengchao.py` 内含模板。用 `python3 "/path/to/fengchao-business-memory/scripts/fengchao.py"` 作为外部命令。安装后 `FC` 可用 `python3 .fengchao/skill/scripts/fengchao.py`。
 
-- `init --agents claude,cursor,codex,opencode,agents` 按需选择，默认探测。`--no-hooks` 可省略 Claude 钩子。`--language en` 生成英文记忆。`--memory-root "业务记忆"` 指定项目内目录。`--memory-only` 只建记忆和配置，仍用外部命令。
+- `init --agents all` 接入所有支持的项目工具。也可按需选择，如 `init --agents codex,kimi-code,pi`。省略时探测项目文件。`--no-hooks` 可省略 Claude Code 钩子。`--language en` 生成英文记忆。`--memory-root "业务记忆"` 指定项目内目录。`--memory-only` 只建记忆和配置，仍用外部命令。
 - 只有用户要求初始化时才安装。已有配置先查 `status`。克隆后缺失工具副本或需要升级时，从完整新版外部目录运行 `upgrade`。保留既有项目记忆。`disable` 摘除宿主入口，`enable` 恢复，默认 `uninstall` 保留记忆。卸载前先检查未完成写入并妥善保存仍需使用的备份。
-- Claude 安装时可接入 SessionStart/Stop。其他入口依赖宿主读取规则、调用命令和 Agent 按流程执行。`route`、`remember`、`status` 三个操作始终可通过 CLI 的 `fengwang`、`conversation`、`status` 实现。没有自动执行能力时不宣称已完成维护。
+- `agents --format json` 只读列出入口。用新版外部脚本执行 `upgrade --agents all` 或 `upgrade --agents claude-code,qoder` 追加工具。原 `upgrade` 保留原选择。Codex、Antigravity、DeepSeek Harness、Kimi Code、ZCode、Pi 与 `agents` 共用一份项目入口。Qoder、Cursor、OpenCode、Claude Code 使用各自的项目目录。
+- Claude Code 可接入 SessionStart/Stop。其他入口依赖宿主读取规则、调用命令和 Agent 按流程执行。`route`、`remember`、`status` 三个操作始终可通过 CLI 的 `fengwang`、`conversation`、`status` 实现。没有自动执行能力时不宣称已完成维护。
+- 普通 Claude 和 Kimi 分别用 `export-client claude --out claude.zip`、`export-client kimi --out kimi.zip` 生成独立导入包。仅含技能说明，也可选择 `.md`。导入和移除由用户在客户端完成。先取得资料访问授权，无权写回时仅给出草稿与证据。`--agents claude-app,kimi` 只列出导入提示，旧 `--agents claude` 仍接入 Claude Code。
 
 ## 写入与回退
 
