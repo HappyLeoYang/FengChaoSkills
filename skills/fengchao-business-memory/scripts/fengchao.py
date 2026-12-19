@@ -26,10 +26,11 @@ import re
 import shutil
 import subprocess
 import sys
+from collections import Counter
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-__version__ = "0.4.0"
+__version__ = "0.4.1"
 
 # ---------------------------------------------------------------------------
 # 常量
@@ -415,9 +416,9 @@ def emit_envelope(
 
 
 class MemoryProblem(Exception):
-    def __init__(self, code: str, message: str, target: str = ""):
+    def __init__(self, code: str, message: str, target: str = "", fix: str = ""):
         super().__init__(message)
-        self.diag = Diagnostic("error", code, message, target)
+        self.diag = Diagnostic("error", code, message, target, fix)
 
 
 def digest(data: bytes) -> str:
@@ -1720,6 +1721,9 @@ def status_project(project: Path, args: argparse.Namespace) -> int:
     check_errors = collect_check_diagnostics(project, config, layout, require_records=False)
     health = "ok" if not any(d.severity == "error" for d in check_errors) else "fail"
     quality, coverage = memory_quality(layout)
+    historical = [d for d in check_errors if d.code in ("legacy_domain_mismatch", "missing_optional_plan")]
+    quality.extend(historical)
+    diagnostics.extend(historical)
     delivery = delivery_state(project, config)
     topics = ranked_topics(layout)
 
@@ -2806,7 +2810,10 @@ def entries_in(layout, path, text):
     for (i, name), (j, _) in zip(headings, headings[1:] + [(end, "")]):
         block = lines[i+1:j]
         domain = fld(block, "领域", "Domain", "general") if fact else path.stem[7:]
-        source = entry_links(block, path, layout, "来源", "Source")
+        # 不在多个来源中猜一个。沿革有独立字段，可包含多条旧来源。
+        refs = fields(block, "来源", "Source")
+        source = (entry_links(block, path, layout, "来源", "Source")
+                  if len(refs) == 1 and len(LINK_RE.findall(refs[0])) == 1 else ())
         entries.append(Entry(
             path, i + 1, domain, name,
             fld(block, "事实", "Value") if fact else fld(block, "规则", "Rule"),
@@ -2828,36 +2835,109 @@ def active_entries(layout, domain=""):
             if not domain or e.domain == slugify(domain)]
 
 
-def owns_entry(e, source):
-    """允许 v0.3 无版本段的对话，能核实归属时拒绝串错同类型的来源。"""
-    doc = read_text(source)
-    blocks = list(revisions(doc))
-    if blocks:
-        return any(fld(b, "名称", "Name") == e.name and fld(b, "领域", "Domain") == e.domain
-                   and fld(b, "变更后", "After") == e.value for b in blocks)
-    if e.is_fact:
-        return True
-    lines = doc.splitlines()
-    name = fld(lines, "规则名", "Rule name").split("（change-kind：")[0]
-    domain = fld(lines, "领域", "Domain")
-    return (not name or name == e.name) and (not domain or slugify(domain) == e.domain)
+class SourceChecks:
+    """检查、维护和检索共享同一判据。精确路由仅在跨领域兼容时补查全局归属。"""
+
+    def __init__(self, layout, entries=None):
+        self.layout = layout
+        self.owners = None if entries is None else self.count_owners(entries)
+
+    @staticmethod
+    def count_owners(entries):
+        return Counter(e.source for e in entries if not e.is_fact and e.source)
+
+    def diagnose(self, e):
+        layout = self.layout
+        target = f"{relative(e.path, layout.project)}:{e.line}"
+        folder = layout.conversation_dir if e.is_fact else layout.task_dir
+
+        def invalid(reason):
+            return Diagnostic("error", "invalid_source", f"{target} {e.name}：{reason}"
+                              + (f"（来源 {e.source}）" if e.source else ""), target,
+                              f"核对 {folder.name} 的原始记录与现行条目，保留证据，勿自动改写")
+
+        if not e.value:
+            return invalid("现行正文为空")
+        if not e.source:
+            return invalid("需要一个指向记忆目录内记录的唯一来源链接")
+        source = (layout.fengwang_dir / e.source).resolve()
+        if not contained(source, folder) or not RECORD_FILE_RE.match(source.name):
+            return invalid(f"来源必须是 {folder.name} 内的正式记录")
+        if not live_file(source) or source.is_dir():
+            return invalid("来源文件不存在")
+        doc = read_text(source)
+        if not doc.strip():
+            return invalid("来源文件为空")
+        blocks = list(revisions(doc))
+        if blocks:
+            # 已有版本证据时禁止回退到旧模板。对话可同时登记多个事实。
+            titles = ("事实版本", "Fact revision") if e.is_fact else ("规则版本", "Rule revision")
+            matched = [b for b in blocks if b[0] in titles and fld(b, "名称", "Name") == e.name]
+            if len(matched) != 1:
+                return invalid("来源中没有唯一的同名同类型版本")
+            domain = fld(matched[0], "领域", "Domain")
+            if domain != e.domain:
+                return invalid(f"现行领域 {e.domain} 与版本领域 {domain or '缺失'} 不符")
+            if fld(matched[0], "变更后", "After") != e.value:
+                return invalid("现行正文与来源版本的变更后内容不符")
+            return None
+        if e.is_fact:
+            return None  # v0.3 的对话没有版本段
+
+        header = doc.partition("\n## ")[0].splitlines()
+        names = fields(header, "规则名", "Rule name")
+        domains = fields(header, "领域", "Domain")
+        if len(names) > 1 or len(domains) > 1:
+            return invalid("旧任务的规则名或领域字段重复")
+        name = names[0].split("（change-kind：")[0] if names else ""
+        if name and name != e.name:
+            return invalid(f"来源任务的规则名为 {name}，与现行规则不符")
+        if names and "（change-kind：removed）" in names[0]:
+            return invalid("来源任务已废除该规则")
+        moved = bool(domains and domains[0] and slugify(domains[0]) != e.domain)
+        titles = ("## 最终确认的业务规则", "## Confirmed Business Rule")
+        lines = doc.splitlines()
+        sections = sum(line.strip() in titles for line in lines)
+        # 早期手写记录可能没有结构化规则段，保留原有读取能力。
+        # 一旦需要跨领域认领，必须有完整的正面证据。
+        if not name or not sections:
+            return invalid("跨领域旧任务缺少规则名或确认正文") if moved else None
+        if sections != 1:
+            return invalid("旧任务有多个确认规则段")
+        start, end = find_section(lines, titles)
+        if "\n".join(lines[start+1:end]).strip() != e.value:
+            return invalid("现行正文与旧任务确认的业务规则不符")
+        if not moved:
+            return None
+        if self.owners is None:
+            self.owners = self.count_owners(active_entries(layout))
+        if self.owners[e.source] != 1:
+            return invalid("多个现行规则引用同一旧任务，无法确认领域归属")
+        return Diagnostic("warning", "legacy_domain_mismatch",
+                          f"{target} {e.name}：现行领域 {e.domain}，历史领域 {domains[0]}。"
+                          f"旧任务 {e.source} 的名称和确认正文一致，来源唯一，按现行领域读取",
+                          target, "核实分类沿革，保留原任务。无需为重建索引改写历史领域")
 
 
-def entry_errors(layout, entries):
+def require_valid_sources(diagnostics):
+    for issue in diagnostics:
+        if issue and issue.severity == "error":
+            raise MemoryProblem(issue.code, issue.message, issue.target, issue.fix)
+
+
+def entry_diagnostics(layout, entries):
     seen = set()
     diagnostics = []
+    sources = SourceChecks(layout, entries)
     for e in entries:
         target = f"{relative(e.path, layout.project)}:{e.line}"
         if e.key in seen:
             diagnostics.append(Diagnostic("error", "duplicate_current", f"现行条目重名 {e.name}", target,
                                           "请核实适用范围与来源后消除冲突"))
         seen.add(e.key)
-        folder = layout.conversation_dir if e.is_fact else layout.task_dir
-        source = (layout.fengwang_dir / e.source).resolve()
-        if not (e.value and e.source and contained(source, folder) and live_file(source)
-                and RECORD_FILE_RE.match(source.name) and owns_entry(e, source)):
-            diagnostics.append(Diagnostic("error", "invalid_source", f"缺少内容或来源类型不符 {e.name}",
-                                          target, f"检查 {folder.name} 中的对应记录"))
+        issue = sources.diagnose(e)
+        if issue:
+            diagnostics.append(issue)
     return diagnostics
 
 
@@ -2901,6 +2981,9 @@ def with_details(text, name, args, old, fact, en):
 
 def version_section(layout, record, old, new, args, en):
     """版本正文随不可变来源保存。即使无 Git，也能找回旧事实和失效时点。"""
+    if old:
+        # 替换或废除后，旧条目将退出当前集。必须在此之前核对前版证据。
+        require_valid_sources([SourceChecks(layout).diagnose(old)])
     item = new or old
     if old and old.effective and args.effective < old.effective and not args.correction:
         raise MemoryProblem("invalid_memory_input", "生效日早于现行条目，纠错请明确指定 --correction")
@@ -2957,9 +3040,8 @@ def sync_navigation(layout, config):
     ctx = layout.context_dir
     facts = ctx / PROJECT_FACTS_FILE
     entries = active_entries(layout)
-    problems = entry_errors(layout, entries)
-    if problems:
-        raise MemoryProblem(problems[0].code, problems[0].message, problems[0].target)
+    diagnostics = entry_diagnostics(layout, entries)
+    require_valid_sources(diagnostics)
     groups = {}
     by_path = {}
     for e in entries:
@@ -3017,6 +3099,7 @@ def sync_navigation(layout, config):
         current = read_text(path) or template(config)
         if len(lines) > 2 or f"<!-- FENGCHAO:{key}:START -->" in current:
             write_text(path, managed_text(current, key, "\n".join(lines)))
+    return diagnostics
 
 
 def section_items(text, *headers):
@@ -3112,14 +3195,42 @@ def ensure_record_links(layout, config):
             append_index_row(index, "".join(missing_index_rows))
     if missing_map_rows:
         append_index_row(memory_map, "".join(missing_map_rows))
-    sync_navigation(layout, config)
+    diagnostics = sync_navigation(layout, config)
     sync_signals(layout)
+    return diagnostics
 
 
-def check_links(root: Path, markdown_file: Path) -> "list[Diagnostic]":
+def stored_plan_reference(layout, path, target, text, match, number):
+    """仅已保存任务头部的计划列表是辅助资料。正文、索引、新增任务均严格校验。"""
+    if (not RECORD_FILE_RE.match(path.name)
+            or path.parent not in (layout.task_dir, layout.task_dir / "archive")
+            or target.parent not in (layout.plan_dir, layout.plan_dir / "archive")
+            or target.suffix != ".md" or target.name == "PLAN-INDEX.md"
+            or Path(match.group(1)).is_absolute()):
+        return False
+    tx = _pending.get()
+    if tx and path in tx.new and not tx.old.get(path):
+        # 归档会把同一条旧任务连同相对路径迁到 archive。
+        original = layout.task_dir / path.name
+        if not (tx.old.get(original) and original in tx.new and tx.new[original] is None):
+            return False
+    lines = text.splitlines()
+    if (lines[number-1].strip() != "- " + match.group(0)
+            or any(line.startswith("## ") for line in lines[:number-1])):
+        return False
+    for line in reversed(lines[:number-1]):
+        if not line.strip() or line.startswith("- ["):
+            continue
+        return line.strip() in ("- **关联 plan**：", "- **From plan**：", "- **From plan**:")
+    return False
+
+
+def check_links(layout: Layout, markdown_file: Path) -> "list[Diagnostic]":
     diagnostics: "list[Diagnostic]" = []
+    root = layout.project
     text = read_text(markdown_file)
-    for link in LINK_RE.findall(text):
+    for match in LINK_RE.finditer(text):
+        link = match.group(1)
         target = link.split("#", 1)[0].strip()
         if not target or target.startswith("<"):
             continue
@@ -3129,6 +3240,14 @@ def check_links(root: Path, markdown_file: Path) -> "list[Diagnostic]":
         except ValueError:
             continue
         if not live_file(target_path):
+            number = text.count("\n", 0, match.start()) + 1
+            location = f"{markdown_file.relative_to(root)}:{number}"
+            if stored_plan_reference(layout, markdown_file, target_path, text, match, number):
+                diagnostics.append(Diagnostic(
+                    "warning", "missing_optional_plan",
+                    f"{location} 关联计划 {target_path.relative_to(root)} 缺失，任务记录仍可用",
+                    location, "核对计划原件、改名或归档记录。保留引用，缺少证据时勿补造方案"))
+                continue
             diagnostics.append(
                 Diagnostic(
                     severity="error",
@@ -3167,10 +3286,10 @@ def memory_markdown_files(layout: Layout) -> "list[Path]":
     return list(files.keys())
 
 
-def link_error_diagnostics(project: Path, layout: Layout) -> "list[Diagnostic]":
+def link_diagnostics(layout: Layout) -> "list[Diagnostic]":
     diagnostics: "list[Diagnostic]" = []
     for markdown_file in memory_markdown_files(layout):
-        diagnostics.extend(check_links(project, markdown_file))
+        diagnostics.extend(check_links(layout, markdown_file))
     return diagnostics
 
 
@@ -3556,8 +3675,8 @@ def collect_check_diagnostics(
                 )
             )
 
-    diagnostics.extend(link_error_diagnostics(project, layout))
-    diagnostics.extend(entry_errors(layout, active_entries(layout)))
+    diagnostics.extend(link_diagnostics(layout))
+    diagnostics.extend(entry_diagnostics(layout, active_entries(layout)))
     if (durable_state(project) / "pending").exists():
         diagnostics.append(Diagnostic("error", "recovery_required", "存在未完成的记忆写入", fix="compact --recover"))
 
@@ -3707,14 +3826,14 @@ def maintain_project(project: Path, args: argparse.Namespace) -> int:
         description="已落地变更记录" if not en else "Landed change record",
     )
 
-    if tier == "full":
-        sync_navigation(layout, config)
+    diagnostics = sync_navigation(layout, config) if tier == "full" else []
     activity_topic = (new or old).topic or args.rule_name if tier == "full" else ""
     record_activity(layout, config, args, [activity_topic] if activity_topic else [])
     # B4 步骤 4：合并完成后自动跑链接校验
-    diagnostics: "list[Diagnostic]" = []
     if tier == "full":
-        diagnostics = link_error_diagnostics(project, layout)
+        diagnostics.extend(link_diagnostics(layout))
+        if any(d.severity == "error" for d in diagnostics):
+            return emit_envelope("maintain", diagnostics, fmt=fmt)
 
     payload = {"tier": tier, "created": created}
     if fmt == "json":
@@ -3852,15 +3971,19 @@ def conversation_project(project: Path, args: argparse.Namespace) -> int:
     )
 
     created = [str(conversation_path.relative_to(project))]
+    diagnostics = []
     if merged_facts_text is not None:
         write_text(facts_path, merged_facts_text)
         created.append(str(facts_path.relative_to(project)))
-        sync_navigation(layout, config)
+        diagnostics = sync_navigation(layout, config)
     sync_signals(layout, conversation_path)
     record_activity(layout, config, args, activity_topics, topic_domains)
 
     # 事实写入真相层后自动跑链接校验（与 maintain full 档同纪律）
-    diagnostics = link_error_diagnostics(project, layout) if merged_facts_text is not None else []
+    if merged_facts_text is not None:
+        diagnostics.extend(link_diagnostics(layout))
+        if any(d.severity == "error" for d in diagnostics):
+            return emit_envelope("conversation", diagnostics, fmt=fmt)
     if fmt == "json":
         return emit_envelope(
             "conversation", diagnostics, fmt="json", payload={"created": created, "facts": actions}
@@ -4309,6 +4432,7 @@ def routed_entries(layout, args, query):
 
 def current_candidates(layout, args, query, topics):
     entries = routed_entries(layout, args, query)
+    sources = SourceChecks(layout)
     weights = {}
     counts = {}
     for e in entries:
@@ -4333,9 +4457,8 @@ def current_candidates(layout, args, query, topics):
             score += 32
         if e.domain and e.domain in query[1]:
             score += 8
-        folder = layout.conversation_dir if e.is_fact else layout.task_dir
-        path = source_record(layout, e.source, folder)
-        invalid = not e.value or path is None or counts[e.key] != 1 or not owns_entry(e, path)
+        issue = sources.diagnose(e)
+        invalid = counts[e.key] != 1 or (issue and issue.severity == "error")
         result = dict(type="fact" if e.is_fact else "context", name=e.name, domain=e.domain,
                       state="uncertain" if invalid else "current", description=e.value,
                       target=relative(e.path, layout.fengwang_dir), line=e.line, match=matched,
@@ -4585,12 +4708,13 @@ def change_context(layout, results, entries, domains):
     if not domains:
         return []
     extra = []
+    sources = SourceChecks(layout)
     existing = {(row.get("name"), row["target"]) for row in results}
     for e in entries:
         if not e.is_fact or e.domain not in domains or (e.name, relative(e.path, layout.fengwang_dir)) in existing:
             continue
-        ref = source_record(layout, e.source, layout.conversation_dir)
-        if not ref or not owns_entry(e, ref):
+        issue = sources.diagnose(e)
+        if issue and issue.severity == "error":
             continue
         extra.append(dict(type="fact", name=e.name, domain=e.domain, state="related", source=e.source,
                           target=relative(e.path, layout.fengwang_dir), line=e.line,
@@ -4984,7 +5108,7 @@ def archive_project(project: Path, args: argparse.Namespace) -> int:
     print(f"archived {len(moved)} records (before {args.before})")
     for old, new in moved.items():
         print(f"  {relative(old, layout.memory_root)} -> {relative(new, layout.memory_root)}")
-    diagnostics = link_error_diagnostics(project, layout)
+    diagnostics = link_diagnostics(layout)
     return emit_envelope("archive", diagnostics, fmt="text", ok_message="FengChao check passed")
 
 
@@ -5352,6 +5476,8 @@ def doctor_project(project: Path, args: argparse.Namespace) -> int:
                     )
                 )
 
+    diagnostics.extend(entry_diagnostics(layout, active_entries(layout)))
+    diagnostics.extend(link_diagnostics(layout))
     quality, coverage = memory_quality(layout)
     diagnostics.extend(quality)
     # doctor 只建议不失败（红线 8：业务判断留给人）
@@ -5430,7 +5556,7 @@ def migrate_project(project: Path, args: argparse.Namespace) -> int:
     for item in moved:
         print(f"  {item}")
     print("提示：运行 `fengchao.py upgrade` 可同步刷新宿主注入中的路径")
-    diagnostics = link_error_diagnostics(project, resolve_layout(project, new_config))
+    diagnostics = link_diagnostics(resolve_layout(project, new_config))
     return emit_envelope("migrate", diagnostics, fmt="text", ok_message="FengChao check passed")
 
 
@@ -5845,14 +5971,16 @@ def edit_memory(project, args):
     try:
         with contextlib.redirect_stdout(out):
             if reindex:
-                ensure_record_links(layout, config)
+                diagnostics = ensure_record_links(layout, config)
+                diagnostics.extend(link_diagnostics(layout))
                 code = EXIT_OK
             else:
                 code = args.func(project, args)
         if code == EXIT_OK and args.command != "hotspot":
-            problems = [d for path, data in tx.new.items() if data is not None
-                        for d in check_links(project, path)]
-            if problems:
+            problems = diagnostics if reindex else [
+                d for path, data in tx.new.items() if data is not None
+                for d in check_links(layout, path)]
+            if any(d.severity == "error" for d in problems):
                 return emit_envelope(args.command, problems, fmt=getattr(args, "format", "text"))
     finally:
         _pending.reset(token)
@@ -5862,7 +5990,8 @@ def edit_memory(project, args):
             backup = tx.commit(backup=True) if args.apply else ""
             payload = {"changes": changes, "applied": args.apply, "backup": backup}
             if args.format == "json":
-                return emit_envelope("compact", [], fmt="json", payload=payload)
+                return emit_envelope("compact", diagnostics, fmt="json", payload=payload)
+            emit_envelope("compact", diagnostics)
             print(f"{len(changes)} files " + ("updated" if args.apply else "to update, add --apply"))
             for row in changes:
                 print(f"{row['path']}   {row['before']} -> {row['after']}")

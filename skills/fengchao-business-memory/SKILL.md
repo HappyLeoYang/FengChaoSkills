@@ -38,5 +38,6 @@ description: Retrieve and maintain shared project memory with FengChao (蜂巢).
 - 小修、发布、日常交付用 `FC maintain --title "成果" --summary "业务动因" --implementation "已完成的动作" --evidence "依据" --validation "结果或未验原因"`。逐个提供 `--changed-file "项目相对路径"`。仅在需要单独任务证据时加 `--with-task-record`。
 - 业务规则变化再加 `--domain`、`--rule-name`、`--change-kind added|modified|removed`、`--business-change`、`--scenario`。每次只合并一条。补充 `--impact-check`、`--scope`、`--effective` 和来源。修改或废除时复用原名。只用 CLI 更新受管段。见 [业务地图与历史](references/context-system.md)。
 - 写入后运行 `FC check`。有 Git 时用 `FC check --strict` 核对本次改动。向用户说明记了什么、依据在哪里和未验证项。`status` 分列结构、质量与交付覆盖，`doctor` 只给诊断。异常时按 [恢复说明](references/operations.md) 操作。
+- 遇到 `legacy_domain_mismatch` 或 `missing_optional_plan` 时，按[历史资料核对步骤](references/operations.md)说明影响和依据。仅有这两类警告时可继续工作，保留原文。出现错误时先核实，勿用重建索引、空文件或改写历史来消除提示。
 
 按需读取 [生命周期](references/lifecycle.md)、[路由规则](references/routing-rules.md)、[对话](references/conversation-record-system.md)、[事实确认](references/memory-promotion-rules.md)、[任务记录](references/task-record-system.md)、[变更日志](references/changelog-system.md) 和 [手工模板](references/templates.md)。

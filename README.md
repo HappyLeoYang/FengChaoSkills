@@ -9,19 +9,17 @@
 
 **这里是研发仓库。** 可以独立拿走的产品是 [skills/fengchao-business-memory/](skills/fengchao-business-memory/)。只需这一份目录。仓库根的 `fengchao/` 记录开发蜂巢自身的经历，`tests/`、`docs/` 和导出的 `templates/`、`adapters/` 用于研发和验收。
 
-**v0.4.0** · [下载独立技能目录](https://github.com/HappyLeoYang/FengChaoSkills/releases/download/v0.4.0/fengchao-business-memory-v0.4.0.zip) · [版本说明](https://github.com/HappyLeoYang/FengChaoSkills/releases/tag/v0.4.0) · [开发计划](docs/v0.4.0-plan.md) · [验收报告](docs/v0.4.0-acceptance.md)
+**v0.4.1** · [下载独立技能目录](https://github.com/HappyLeoYang/FengChaoSkills/releases/download/v0.4.1/fengchao-business-memory-v0.4.1.zip) · [版本说明](https://github.com/HappyLeoYang/FengChaoSkills/releases/tag/v0.4.1) · [旧项目兼容说明](docs/existing-projects.md) · [v0.4.0 验收报告](docs/v0.4.0-acceptance.md)
 
 ## 已有项目升级
 
 在已有 `.fengchao/config.yaml` 的项目根目录执行。升级会更新工具副本和已接入的宿主入口，保留现有业务记忆。建议先备份工具和宿主配置。
 
 ```bash
-uvx fengchao-skills@0.4.0 upgrade
-python3 .fengchao/skill/scripts/fengchao.py --version
-python3 .fengchao/skill/scripts/fengchao.py check
+uvx fengchao-skills upgrade
 ```
 
-没有 `uvx` 时，可以解压上面的独立技能目录，用其中的新版脚本执行 `upgrade`。如需让旧资料使用新版索引，按[已有项目升级指南](docs/existing-projects.md)预览并核对。
+v0.4.1 可以继续使用来源明确、仅分类有差异的旧规则。旧任务缺少辅助计划也会提示警告。两种情况都能继续查找、维护和重建索引。升级无需重建索引，详见[旧项目升级指南](docs/existing-projects.md)。没有 `uvx` 时，可以解压上面的独立技能目录，用其中的新版脚本执行 `upgrade`。
 
 ## 在目标项目开始
 
@@ -34,7 +32,7 @@ FC=.fengchao/skill/scripts/fengchao.py
 python3 "$FC" status
 ```
 
-[安装参数](docs/getting-started.md) 包含只建记忆、选用工具、英文模板与自定义目录。也可用 `uvx fengchao-skills@0.4.0 init`。已有项目先看 [旧项目接入与升级](docs/existing-projects.md)。
+[安装参数](docs/getting-started.md) 包含只建记忆、选用工具、英文模板与自定义目录。也可用 `uvx fengchao-skills init`。已有项目先看 [旧项目接入与升级](docs/existing-projects.md)。
 
 ## 拿到一个问题，先查哪一层
 

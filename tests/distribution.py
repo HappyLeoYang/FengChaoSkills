@@ -96,7 +96,8 @@ def exercise(path, command):
         statuses.append(r.returncode)
         return r.stdout.decode()
 
-    assert "0.4.0" in run("--version")
+    version = re.search(r'^version = "([^"]+)"', (ROOT/"pyproject.toml").read_text(), re.M).group(1)
+    assert run("--version").strip() == "fengchao " + version
     run("fengwang", "--query", "外稿", status=1)
     assert original == files(path)
     run("init", "--agents", "codex,agents,claude,cursor,opencode", "--project-name", "独立验收",

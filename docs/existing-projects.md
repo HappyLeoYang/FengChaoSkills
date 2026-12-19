@@ -18,30 +18,30 @@
 ### 通过 PyPI 升级
 
 ```bash
-uvx fengchao-skills@0.4.0 upgrade
-FC=.fengchao/skill/scripts/fengchao.py
-python3 "$FC" --version
-python3 "$FC" check
-python3 "$FC" doctor
+uvx fengchao-skills upgrade
 ```
 
-确认版本输出为 `fengchao 0.4.0`。`doctor` 可能提示旧索引或历史证据缺口。需要时执行 `python3 "$FC" compact --reindex` 查看索引修复预览。
+在升级输出中查看目标版本。若需要指定版本，可直接用 `uvx fengchao-skills@0.4.1 upgrade`。升级完成即可继续使用。`check`、`doctor` 和 `compact --reindex` 是按需检查与维护操作。
 
 ### 通过独立技能目录升级
 
-[下载 v0.4.0 独立压缩包](https://github.com/HappyLeoYang/FengChaoSkills/releases/download/v0.4.0/fengchao-business-memory-v0.4.0.zip)并解压。以下 `CLI` 指向刚解压的新版脚本。
+[下载 v0.4.1 独立压缩包](https://github.com/HappyLeoYang/FengChaoSkills/releases/download/v0.4.1/fengchao-business-memory-v0.4.1.zip)并解压。以下 `CLI` 指向刚解压的新版脚本。
 
 ```bash
 CLI="/path/to/fengchao-business-memory/scripts/fengchao.py"
-python3 "$CLI" status
-python3 "$CLI" fengwang --query "具体业务名"
 python3 "$CLI" upgrade
-python3 "$CLI" check
-python3 "$CLI" doctor
-python3 "$CLI" compact --reindex --format json
 ```
 
 `upgrade` 仅更新工具与宿主接入。旧 `FENGWANG.md` 也会保留。新 Agent 以新版 Skill 工作流为准。对 v0.1 六目录布局，先核对手工来源与自定义路径，备份后按需运行 `migrate`。迁移与升级是两项独立操作。
+
+## 升级后如何处理历史警告
+
+`check` 仅出现以下警告时会返回成功，JSON 中的 `status` 为 `warn`。可以继续检索、登记新的交付和重建索引。`doctor` 会列出待核实项。原记录未改动时，警告会持续显示。
+
+- `legacy_domain_mismatch` 表示无版本段的旧任务仍用原分类。若来源唯一、规则名和确认正文都与现行条目一致，蜂巢按现行领域检索。可对照任务文件和领域变更记录核实，不必更改旧任务的分类。
+- `missing_optional_plan` 表示已保存任务的关联计划栏中缺少一份辅助文档。可核对归档、改名和提交历史。若找不到原件，保留原引用和缺口说明。新交付仍须提供真实存在的来源。
+
+若同时出现 `error`，先按[排查指南](troubleshooting.md)核对来源、正文和版本。重建索引不会恢复缺失的原件，也不会决定冲突时采用哪一份规则。
 
 ## 核对后修复索引
 

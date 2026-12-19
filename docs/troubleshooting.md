@@ -4,6 +4,8 @@
 
 | 现象 | 先做什么 |
 |---|---|
+| `legacy_domain_mismatch` | 按提示核对现行领域、旧领域和唯一任务。规则名与确认正文一致时可继续使用，保留历史分类 |
+| `missing_optional_plan` | 任务仍在，缺的是辅助计划。核实原件、改名或归档情况。暂时无法查证时保留引用，不创建空文件 |
 | `broken_link`、`index_dead_row` | 先确认原文件是否归档、改名、被误删。核对实际路径再修正，最后重新 `check` |
 | `rule_already_exists`、`rule_not_found` | 打开目标领域的现行段。新增用 added，修改或废除复用原键。不要用改名掩盖冲突 |
 | `duplicate_current`、`invalid_source` | 对照范围、正文、前后值和来源记录。先保留双方资料，不凭最新日期挑选赢家 |

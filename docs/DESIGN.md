@@ -1,7 +1,7 @@
 # FengChaoSkills 产品设计与开发总体规划
 
-> 设计修订 v1.5，对应产品 v0.4.0
-> 修订日 2026-12-18
+> 设计修订 v1.6，对应产品 v0.4.1
+> 修订日 2026-12-19
 > 性质：本文档是 FengChaoSkills 从 demo 走向成熟开源项目的总设计文档。任何后续开发者应先读本文档，再读 `CLAUDE.md` 和 `skills/fengchao-business-memory/` 下的规则文件。
 > 读者：项目维护者、后续参与开发的工程师、（部分章节）未来的开源贡献者。
 
@@ -15,6 +15,7 @@
 | v1.3 | 2026-07-09 | R2 核查：PyPI 名 `fengchao` 已被占用，包名与 console script 定为 `fengchao-skills`（决策记录见 release-plan.md 第 10 条），同步 D4 与 4.2/4.4 的安装命令 |
 | v1.4 | 2026-08-23 | F-007 确凿事实登记（v0.3.0）：新增第六种记忆模式与 `business-context/project-facts.md` 受管文件；`conversation --confirmed-fact/--retire-fact` 打通"用户明确确认"这条既有晋升路径的写入通道；红线 9 扩展覆盖事实名，新增红线 10（确凿性门槛）；附录 C 登记 `invalid_fact_format`/`fact_not_found` |
 | v1.5 | 2026-12-18 | 交付单元、业务版本、共享热点、交接、按需检索、质量诊断、可回退索引修复和文件版本覆盖。详见下方 v0.4 契约 |
+| v1.6 | 2026-12-19 | v0.4.1 兼容已核实来源的历史分类差异和已保存任务的辅助计划缺失。附录 C 说明分级与处置 |
 
 ## v0.4 当前实现契约
 
@@ -682,6 +683,15 @@ uvx fengchao-skills uninstall
 | `legacy_layout` | info | status/doctor | 检测到老布局，建议 migrate |
 | `legacy_context_entry` | info | doctor | 检测到老式追加条目，建议人工整理为规则条目 |
 | `version_drift` | info | status/doctor | 项目内 skill 副本版本落后于 CLI 版本 |
+
+### v0.4.1 历史资料兼容
+
+| code | severity | 来源 | 含义 |
+|---|---|---|---|
+| `legacy_domain_mismatch` | warning | check / doctor / 重建 / 维护 | 无版本段的旧任务和现行规则仅分类不同。来源指向唯一，名称和确认正文一致，按现行领域检索，保留原记录 |
+| `missing_optional_plan` | warning | check / doctor / 重建 / 维护 | 已保存任务的关联计划栏缺少辅助 Markdown 文件。保留原引用，待核实历史方案 |
+
+仅有上述警告时命令可正常完成，诊断信封为 `warn`。未核实的同名任务、版本归属冲突、错链或缺失的现行来源仍报 `invalid_source`，重复现行键仍报 `duplicate_current`。正文、索引及其他普通断链保留 `broken_link`。新交付在写入前必须核实计划来源。`doctor` 列出待核实项并保持只读，`upgrade` 不修改记忆，索引重建不推断或补写历史内容。
 
 ### v0.4.0 增量诊断登记
 
