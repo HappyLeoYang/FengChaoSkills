@@ -11,6 +11,8 @@
 | `plan-records/` | 还在提议、已经批准、实施、被替换或放弃的计划 |
 | `conversation-records/` | 用户解释、术语、否决、明确替代决定，以及确认事实的前后版本 |
 | `hotspots.md`、`handoff.md` | 项目最近关注什么、哪些待办已明确确认 |
+| `progress.md`、`progress-log/OPEN.md` | 最近的停点、工作限制、未结束事项与最近十次变化 |
+| `progress-log/YYYY-MM.md` | 按事项和前一版本追溯进度、验证、决定与理由 |
 
 ## 有效时间与记录时间
 

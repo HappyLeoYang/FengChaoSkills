@@ -1,7 +1,7 @@
 # FengChaoSkills 产品设计与开发总体规划
 
-> 设计修订 v1.7，对应产品 v0.4.2
-> 修订日 2026-12-19
+> 设计修订 v1.8，对应产品 v0.5.0
+> 修订日 2026-12-22
 > 性质：本文档是 FengChaoSkills 从 demo 走向成熟开源项目的总设计文档。任何后续开发者应先读本文档，再读 `CLAUDE.md` 和 `skills/fengchao-business-memory/` 下的规则文件。
 > 读者：项目维护者、后续参与开发的工程师、（部分章节）未来的开源贡献者。
 
@@ -17,6 +17,11 @@
 | v1.5 | 2026-12-18 | 交付单元、业务版本、共享热点、交接、按需检索、质量诊断、可回退索引修复和文件版本覆盖。详见下方 v0.4 契约 |
 | v1.6 | 2026-12-19 | v0.4.1 兼容已核实来源的历史分类差异和已保存任务的辅助计划缺失。附录 C 说明分级与处置 |
 | v1.7 | 2026-12-19 | v0.4.2 扩展项目工具，提供独立的 Claude、Kimi 导入包，增加接入状态与增量升级 |
+| v1.8 | 2026-12-22 | v0.5.0 按事项保留当前工作、最近十次进展及每月历史，支持跨 Agent 接手 |
+
+## v0.5 工作记忆契约
+
+工作进度用稳定事项编号单独维护。月日志保留有意义的变化、当时的停点、决定、限制和证据，前一事件编号防止过期写入。短入口与未结目录可以由月日志重建。显示窗口和热度不影响历史寿命。工作状态不参与现行规则合并和交付覆盖判定，已确认待办沿用 `handoff.md`。详见[工作进度](../skills/fengchao-business-memory/references/progress.md)。
 
 ## v0.4 当前实现契约
 
@@ -694,6 +699,15 @@ uvx fengchao-skills uninstall
 | `missing_optional_plan` | warning | check / doctor / 重建 / 维护 | 已保存任务的关联计划栏缺少辅助 Markdown 文件。保留原引用，待核实历史方案 |
 
 仅有上述警告时命令可正常完成，诊断信封为 `warn`。未核实的同名任务、版本归属冲突、错链或缺失的现行来源仍报 `invalid_source`，重复现行键仍报 `duplicate_current`。正文、索引及其他普通断链保留 `broken_link`。新交付在写入前必须核实计划来源。`doctor` 列出待核实项并保持只读，`upgrade` 不修改记忆，索引重建不推断或补写历史内容。
+
+### v0.5.0 增量诊断登记
+
+| code | severity | 来源 | 含义 |
+|---|---|---|---|
+| progress_conflict | error | progress / 写入 / check | 事项版本变化、重复编号、状态流转错误或历史分叉。保留双方证据并核对上一版 |
+| progress_index | error | progress / check / 重建 | 派生入口缺失、过期或受损。先核实月日志，预览重建，保留备份 |
+| progress_review | warning | progress / fengwang / doctor | 上次记录过久、依据缺失、版本或分支变化，先核实再继续 |
+| no_current_work | info | progress / fengwang | 没有匹配的未结工作。既有计划与交付只能用作背景 |
 
 ### v0.4.0 增量诊断登记
 

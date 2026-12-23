@@ -9,7 +9,8 @@
 | 回溯某天 | `--as-of 2019-12-31` | `as_of` 仅反映当天结束前有版本证据的值。核实 `--scope` 与例外。旧版本缺失时明说未知 |
 | 评估变更 | `--intent change` | 读 `checks`、`source`、`related`、`risk`、`rejected` 并复核原文。`verify=impact` 表示缺少直接检查清单 |
 | 消除歧义 | `--domain press`、`--scope 老合同` | `ambiguous` 和 `uncertain` 都不能直接断定现状。多个范围时区分一般规则和特例 |
-| 恢复工作 | `--query "继续"` | 只读指定的待办。项目与领域共享关注度，见 [热点与交接](attention.md) |
+| 恢复工作 | `--query "继续"` | 查[当前进度](progress.md)、限制、依据和用户明确待办。热度只帮助检索，见[热点与交接](attention.md) |
+| 回顾最近变化 | `--query "最近十次决策"` | 先筛出决定再取十条。按事项追溯用 `progress log --id 编号` |
 
 `superseded` 已被明确替代，`retired` 已失效。`historical` 仅作历史依据。提案即便处于 `approved` 或 `implemented`，仍需找交付证据。`rejected` 只约束记录中的场景，若后续明确撤销应核对相关记录。禁止将一条否决扩展到所有场景。
 

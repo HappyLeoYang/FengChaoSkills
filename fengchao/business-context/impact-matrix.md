@@ -16,6 +16,8 @@
 - [installer / 多工具接入与客户端导入](domains/domain-installer.md) → 比较升级前后的记忆文件与查询结果，验证导入包只有相应说明，区分本地配置、客户端加载和实际授权。 [来源](../task-records/2026-12-19_002_v0.4.2-跨工具接入与独立客户端技能.md)
 - [memory / 项目共享热点](domains/domain-memory.md) → 复查纯查询前后目录一致、去重、冷却与再次提及。 [来源](../task-records/2026-12-18_003_按项目共享关注主题和交接事项.md)
 - [memory / 项目共享热点](domains/domain-memory.md) → 删除热度后核对历史和已确认待办仍可找回。 [来源](../task-records/2026-12-18_003_按项目共享关注主题和交接事项.md)
+- [memory / 工作进度与跨 Agent 接手](domains/domain-memory.md) → 核对旧待办、现行规则、热度和交付覆盖互不替代，多个事项及过期来源不扩大执行权限。 [来源](../task-records/2026-12-22_001_v0.5.0-跨-agent-工作接手与滚动进度日志.md)
+- [memory / 工作进度与跨 Agent 接手](domains/domain-memory.md) → 核对独立目录、客户端导入包、升级前后记忆、断线恢复和查询预算。 [来源](../task-records/2026-12-22_001_v0.5.0-跨-agent-工作接手与滚动进度日志.md)
 - [memory-model / 真相层唯一现行原则](domains/domain-memory-model.md) → 修改前核对现行段、例外与来源，修改后复查沿革、业务地图和影响清单。 [来源](../task-records/2026-12-18_001_保留每次业务变更的前后依据.md)
 - [memory-model / 真相层唯一现行原则](domains/domain-memory-model.md) → 调整索引前预览范围和原始校验值，试验中断与回退。 [来源](../task-records/2026-12-18_001_保留每次业务变更的前后依据.md)
 - [memory-model / 历史记忆兼容与来源校验](domains/domain-memory-model.md) → 用无版本段、含版本段、不同领域和归档任务交叉验证 current、change、check、doctor、maintain 和 compact。 [来源](../task-records/2026-12-19_001_v0.4.1-区分历史资料缺口与来源冲突.md)

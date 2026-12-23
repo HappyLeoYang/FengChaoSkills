@@ -13,6 +13,10 @@ description: Use FengChao (蜂巢) to resume a project, check current business r
 - 可读文件时，从 `.fengchao/config.yaml` 找 `memory_root`，默认从 `fengchao/FENGWANG.md` 开始，再看 `business-context/CONTEXT-INDEX.md` 与匹配的领域。旧项目可能从 `fengwang/FENGWANG.md` 进入。
 - 确实能访问用户授权的原项目且可以运行 Python 时，先读 `.fengchao/skill/SKILL.md`，在项目根运行 `python3 .fengchao/skill/scripts/fengchao.py fengwang --query "主题"`。按意图加 `--intent history` 或 `--intent change`。遵守项目停用和只读要求。
 
+## 用户说“继续”或问当前进展
+
+优先读 `progress` 的结果，或使用已提供的 `progress.md`、`progress-log/OPEN.md` 和 `handoff.md`。用几句话交代目标、上次停点、关键决定和原因、限制、阻塞、待办与核实时间。只在追问时展开最近十条进展或按事项追溯月日志。将用户确认的待办和建议分开。多个合理候选时先列出，执行前再确认。已结束的事不要重做。材料过时、版本变化、冲突或缺少授权时先核实。未连接原项目时只整理待写回草稿。
+
 ## 按证据回答
 
 1. 先定位最相关的 1–3 条来源，再按需展开。区分现行规则、历史版本、未落地计划、否决方案和未知项。热点仅帮助排序。冲突时保留双方依据。

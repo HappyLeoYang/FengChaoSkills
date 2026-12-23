@@ -131,6 +131,18 @@ def exercise(path, command):
     assert first["description"] == "Check signatures" and first["state"] == "current"
     assert "confirm queue" in first["checks"] and (path/"项目 记忆"/first["source"]).is_file()
     assert "Press" in run("fengwang", "--query", "Desk", installed=True)
+    started = json.loads(run("progress", "start", "--id", "edition-8", "--title", "Cover",
+                             "--goal", "Verify web rights", "--summary", "Draft ready",
+                             "--confirmed-next", "Review licence", "--constraint", "Do not publish",
+                             "--format", "json"))["progress"]
+    resumed = json.loads(run("fengwang", "--query", "continue", "--format", "json",
+                             installed=True, subdir=True))["results"][0]
+    assert resumed["event_id"] == started["event_id"] and resumed["constraint"] == "Do not publish"
+    assert resumed["confirmed_next"] == "Review licence"
+    run("progress", "done", "--id", "edition-8", "--summary", "Review complete", "--clear-confirmed",
+        "--expect", resumed["event_id"], "--validation", "Checked signed receipt", installed=True)
+    past = json.loads(run("progress", "--format", "json"))["results"][0]
+    assert past["state"] == "done" and past["historical"] and "confirmed_next" not in past
     msg = run("hook", "session-start", installed=True, subdir=True, payload="{}")
     assert str(path.resolve()/".fengchao/skill/scripts/fengchao.py") in json.loads(msg)["hookSpecificOutput"]["additionalContext"]
     memory = files(path/"项目 记忆")

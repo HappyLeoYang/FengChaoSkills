@@ -7,8 +7,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fengchao-skills"
-version = "0.4.2"
-description = "跨 Agent 项目业务记忆，按需检索现行规则、历史版本、变更影响和共享热点"
+version = "0.5.0"
+description = "跨 Agent 项目记忆，接续当前工作，按需检索业务规则、决策历史、变更影响和共享热点"
 readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT"

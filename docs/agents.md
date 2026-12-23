@@ -38,14 +38,18 @@ uvx fengchao-skills upgrade --agents all
 
 | 客户端 | 安装方式 |
 |---|---|
-| [Claude](https://support.claude.com/en/articles/12512180-use-skills-in-claude) · `claude-app` | 下载 [Claude ZIP](https://github.com/HappyLeoYang/FengChaoSkills/releases/download/v0.4.2/fengchao-claude-v0.4.2.zip)，在支持自定义技能的账户中上传并启用，保留 ZIP 目录结构 |
-| [Kimi](https://www.kimi.com/features/skills) · `kimi` | 将 [Kimi 技能目录地址](https://github.com/HappyLeoYang/FengChaoSkills/tree/v0.4.2/adapters/kimi) 发给 Kimi，请它安装该技能。Kimi Work 桌面端也能直接上传 [Kimi ZIP](https://github.com/HappyLeoYang/FengChaoSkills/releases/download/v0.4.2/fengchao-kimi-v0.4.2.zip) |
+| [Claude](https://support.claude.com/en/articles/12512180-use-skills-in-claude) · `claude-app` | 下载 [Claude ZIP](https://github.com/HappyLeoYang/FengChaoSkills/releases/download/v0.5.0/fengchao-claude-v0.5.0.zip)，在支持自定义技能的账户中上传并启用，保留 ZIP 目录结构 |
+| [Kimi](https://www.kimi.com/features/skills) · `kimi` | 将 [Kimi 技能目录地址](https://github.com/HappyLeoYang/FengChaoSkills/tree/v0.5.0/adapters/kimi) 发给 Kimi，请它安装该技能。Kimi Work 桌面端也能直接上传 [Kimi ZIP](https://github.com/HappyLeoYang/FengChaoSkills/releases/download/v0.5.0/fengchao-kimi-v0.5.0.zip) |
 
 导入包仅包含 `fengchao-business-memory/SKILL.md`。导入不会授权访问本机、同步资料或在用户账户中自动更新。没有下载条件时，使用独立技能目录中的脚本执行 `export-client claude --out claude.zip` 或 `export-client kimi --out kimi.zip`。也可将文件名改为 `.md`。导出只创建新文件，不覆盖同名文件。
 
 例如，向客户端提供已脱敏的 `fengwang --query "外稿发布"` 结果和其中引用的相关片段，然后提问“现在外稿要谁复核？标出依据和仍需确认的例外。”缺少原项目写入权限时，客户端将变更整理为待写回草稿。交回有权限的 Agent，在原项目核实后再登记。只需查询时无需写入任何内容。
 
 ## 如何核对接入
+
+OpenCode 会从[项目技能目录](https://opencode.ai/docs/skills/)发现技能。在本次 OpenCode 2.5.1 的独立进程测试中，初始化期间第一次查询的列表为空，就绪后可从 `.opencode/skills/fengchao-business-memory/SKILL.md` 读到新版入口。遇到空列表时先在同一工作区等初始化完成后再查，并核对项目路径和技能权限。
+
+在有进度的同一份项目目录中开启新会话，问“上次做到哪了”。应能找回目标、已核实的结果、仍生效的限制与下一步。仅询问不会写入。只读工具可看 `progress.md`、`progress-log/OPEN.md` 及 `handoff.md`。Claude Code 的会话开始钩子会提醒接手，其他入口通过项目指令与技能流程引导。能否主动记录取决于工具是否加载和遵循指令，以及是否有权写回原项目。详见[接手与进度](../skills/fengchao-business-memory/references/progress.md)。
 
 `uvx fengchao-skills agents` 只读显示每个入口和实际路径，脚本调用可加 `--format json`。如果工具已在运行，请刷新技能列表或重新打开项目。涉及项目授权时，先核对目录和内容。
 

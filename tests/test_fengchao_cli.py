@@ -953,7 +953,15 @@ class MigrateUpgradeTests(unittest.TestCase):
             result = run_cli(project, "status")
             self.assertIn("legacy", result.stdout)
 
+            run_cli(project, "progress", "start", "--id", "prior", "--title", "接手续作",
+                    "--goal", "核对已交任务", "--summary", "找到旧记录",
+                    "--source", "task-records/2026-01-01_001_t.md")
+            preserved = tree_digest(project/"fengwang/progress-log")
             run_cli(project, "migrate")
+            self.assertEqual(preserved, tree_digest(project/"fengchao/progress-log"))
+            task = json.loads(run_cli(project, "progress", "--format", "json").stdout)["results"][0]
+            self.assertEqual(["fengchao/task-records/2026-01-01_001_t.md"], task["sources"])
+            self.assertNotIn("review_required", task)
             self.assertTrue((project / "fengchao" / "FENGWANG.md").is_file())
             self.assertTrue((project / "fengchao" / "task-records" / "2026-01-01_001_t.md").is_file())
             self.assertFalse((project / "fengwang").exists())

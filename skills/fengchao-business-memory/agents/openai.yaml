@@ -1,5 +1,5 @@
 interface:
   display_name: "蜂巢 · FengChao Business Memory"
-  short_description: "查找项目现行规则、历史证据、变更影响和共享热点，延续业务记忆"
+  short_description: "跨会话接手当前工作，追溯决策、项目规则、变更影响和交付证据"
   brand_color: "#D97706"
-  default_prompt: "Use $fengchao-business-memory to resume this project, find relevant current rules and evidence, and record only confirmed decisions or actual deliveries."
+  default_prompt: "Use $fengchao-business-memory to resume the current project, verify its last saved progress, constraints and evidence, then continue authorized work and record meaningful changes."

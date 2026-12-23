@@ -1,6 +1,6 @@
 ---
 name: fengchao-business-memory
-description: Retrieve current rules, history, shared topics and change impacts. Record decisions and deliveries. Follow .fengchao/skill/SKILL.md in the project root.
+description: Resume work when asked to continue (继续), check project progress, rules, history and impacts. Save decisions, handoffs and deliveries. Follow .fengchao/skill/SKILL.md in the project root.
 ---
 
 # FengChao Business Memory (thin entry)

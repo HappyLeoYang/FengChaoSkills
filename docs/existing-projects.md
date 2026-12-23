@@ -23,11 +23,11 @@ uvx fengchao-skills upgrade
 
 上面的命令保留已选工具。要在升级时接入所有工具，直接改用 `uvx fengchao-skills upgrade --agents all`，两条命令任选一条。只追加个别工具可将 `all` 换成 `kimi-code,pi` 等名称。普通 Claude 和 Kimi 需在对应客户端[单独导入](agents.md)。
 
-在升级输出中查看目标版本。若需要指定版本，可直接用 `uvx fengchao-skills@0.4.2 upgrade`。升级完成即可继续使用。`check`、`doctor` 和 `compact --reindex` 是按需检查与维护操作。
+在升级输出中查看目标版本。若需要指定版本，可直接用 `uvx fengchao-skills@0.5.0 upgrade`。升级完成即可继续使用。`check`、`doctor` 和 `compact --reindex` 是按需检查与维护操作。
 
 ### 通过独立技能目录升级
 
-[下载 v0.4.2 独立压缩包](https://github.com/HappyLeoYang/FengChaoSkills/releases/download/v0.4.2/fengchao-business-memory-v0.4.2.zip)并解压。以下 `CLI` 指向刚解压的新版脚本。
+[下载 v0.5.0 独立压缩包](https://github.com/HappyLeoYang/FengChaoSkills/releases/download/v0.5.0/fengchao-business-memory-v0.5.0.zip)并解压。以下 `CLI` 指向刚解压的新版脚本。
 
 ```bash
 CLI="/path/to/fengchao-business-memory/scripts/fengchao.py"
@@ -35,6 +35,10 @@ python3 "$CLI" upgrade
 ```
 
 `upgrade` 仅更新工具与宿主接入。旧 `FENGWANG.md` 也会保留。新 Agent 以新版 Skill 工作流为准。对 v0.1 六目录布局，先核对手工来源与自定义路径，备份后按需运行 `migrate`。迁移与升级是两项独立操作。
+
+## 继续旧项目的工作
+
+升级不改业务记忆，也不从提交记录猜测进度。没有工作日志时，“继续”仍能找到已有明确待办、计划与交付背景。有新进展时按[接手流程](../skills/fengchao-business-memory/references/progress.md)保存首条真实记录。遇到同名的自有文件时先核对，保留原件。
 
 ## 升级后如何处理历史警告
 

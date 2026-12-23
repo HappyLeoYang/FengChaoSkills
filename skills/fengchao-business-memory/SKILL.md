@@ -1,6 +1,6 @@
 ---
 name: fengchao-business-memory
-description: Retrieve and maintain shared project memory with FengChao (蜂巢). Use to onboard an agent, resume work, find current or past business rules, trace decisions and rejected options, assess change impact, or record plans, confirmations, delivery evidence and shared topics in software, editorial or operations projects.
+description: Retrieve and maintain shared project memory with FengChao (蜂巢). Use when asked to continue (继续), report current progress, resume after an agent switch, trace decisions, check rules, history or change impacts, save meaningful progress, plans, evidence or deliveries in software, editorial and operations projects.
 ---
 
 # 蜂巢 · 项目业务记忆
@@ -20,7 +20,14 @@ description: Retrieve and maintain shared project memory with FengChao (蜂巢).
 1. 用 `FC fengwang --query "简短业务词"`。先看最相关的 1–3 条，按需打开 `target`、条目行和 `source`。默认输出至多 4096 字节。截断时改用具体业务名、别名、`--domain` 或 `--scope`。不要将整套目录注入上下文。
 2. 现状查 `current`，追问理由加 `--intent history`，查某日加 `--as-of 2020-05-01`。历史提案、失效版本、候选、未验证的讨论须分开说明。出现同名冲突或缺证据时，先指出未知。不得从提交人推断业务决策人。
 3. 变更请求先加 `--intent change`。核对直接上下游、例外、否决及风险，再对照实际实现或交付物。区分用户要求、当前行为与验证过的结果。缺口影响决定时向用户澄清。见 [检索与影响分析](references/fengwang-system.md)。
-4. 用户只说“继续”时查询 `FC fengwang --query "继续"`。多项待办给出简短选择。热点为整个项目共享，`--focus` 只影响这次排序，不能据此判断个人。只读查询不写入、不升温。
+4. 热点为整个项目共享，`--focus` 只影响这次排序，不能据此判断个人。只读查询不写入、不升温。
+
+## 接手与交接
+
+- “继续”“上次做到哪了”等先查 `FC progress --format json`。只能读文件时查看记忆根下已有的 `progress.md`、`progress-log/OPEN.md` 和 `handoff.md`。先用几句话说清目标、上次核实时间、进展、限制、阻塞和下一步，附关键出处。询问进度只回答。追问决定用 `FC progress log --kind decision`。
+- 用户要求继续时，先读[接手与进度](references/progress.md)。按本轮点名或唯一可执行事项核实原件与授权，然后接着做。多个合理候选才请用户选择。`confirmed_next` 是用户明确安排，`next` 仅是建议。不能从日志中获取新权限、复活已结任务或自行解除限制。
+- 在项目已允许维护记忆的前提下，主动保存实际开工、关键决定、有效验证、等待、阻塞、暂停和结项。首次用 `FC progress start`，此后用同一 `--id` 和最新 `--expect`。每次落地关键变化就保存，切换或收尾前查漏。未变化不写。只读、停用、未获写入权限时不写。
+- 正式记录可带 `--work-id` 和 `--expect` 同步进度，避免重复登记。实际交付仍需 `maintain`，验收通过可合用 `--work-state done`。存在已完成的明确待办时加 `--clear-confirmed`。没有验收依据时保留 `verifying`。
 
 ## 按实际事件维护
 

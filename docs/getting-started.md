@@ -32,7 +32,9 @@ python3 "$FC" status
 ```bash
 python3 "$FC" conversation --domain press --title "确认栏目首发" \
   --summary "主编确认常规档期，节假日另议" --confirmed-fact "首发档期=周一上午" --fact-kind convention
-python3 "$FC" hotspot --domain press --topic "首发档期" --next "核实节假日的排期" --no-heat
+python3 "$FC" progress start --id weekly-18 --domain press --topic "首发档期" \
+  --title "第十八期" --goal "核准首发时间" --summary "常规档期已确认，节假日待核对" \
+  --constraint "确认前不发稿" --confirmed-next "核实节假日的排期"
 python3 "$FC" check
 ```
 
@@ -47,7 +49,7 @@ python3 "$FC" hotspot --domain press
 python3 "$FC" doctor --format json
 ```
 
-如果只读文件，从 `fengchao/FENGWANG.md` 和 `business-context/CONTEXT-INDEX.md` 开始。来源链接要能回答“凭什么这样说”。没有确认的节假日时间仍须核实。
+日常只需向新 Agent 说“继续”。如果只能读文件，从 `fengchao/FENGWANG.md` 和 `fengchao/progress.md` 开始，明确待办见 `fengchao/handoff.md`。核对 `business-context/CONTEXT-INDEX.md` 和原始来源。常规档期已经确认，节假日时间仍须核实。
 
 ## 4. 管理工具
 

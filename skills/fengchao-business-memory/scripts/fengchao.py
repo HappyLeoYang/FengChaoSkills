@@ -30,7 +30,7 @@ from collections import Counter
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-__version__ = "0.4.2"
+__version__ = "0.5.0"
 
 # ---------------------------------------------------------------------------
 # 常量
@@ -451,10 +451,11 @@ def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def atomic_bytes(path: Path, data: bytes) -> None:
-    """同目录替换，保留原权限。"""
+def atomic_bytes(path: Path, data: bytes, *, journal=None) -> None:
+    """同文件系统原子替换，保留原权限。中断的暂存文件随事务目录一起恢复清理。"""
     ensure_dir(path.parent)
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+    staging = journal if journal and journal.stat().st_dev == path.parent.stat().st_dev else path.parent
+    with tempfile.NamedTemporaryFile(dir=staging, delete=False) as tmp:
         scratch = Path(tmp.name)
         try:
             tmp.write(data)
@@ -489,6 +490,17 @@ def file_bytes(path: Path):
 
 def file_id(data):
     return digest(data) if data is not None else None
+
+
+def disk_digest(path):
+    """成果可能是大型非文本文件。复核时与首次取证一样，按块读取。"""
+    if not path.exists():
+        return None
+    checksum = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024*1024), b""):
+            checksum.update(chunk)
+    return checksum.hexdigest()
 
 
 class MemoryEdit:
@@ -568,7 +580,7 @@ class MemoryEdit:
                 if data is None:
                     path.unlink(missing_ok=True)
                 else:
-                    atomic_bytes(path, data)
+                    atomic_bytes(path, data, journal=journal)
         return [str(path.relative_to(self.layout.project)) for path, _, _ in planned]
 
     def commit(self, backup=False):
@@ -587,7 +599,7 @@ class MemoryEdit:
         try:
             (journal / "owner").write_text(str(os.getpid()), encoding="ascii")
             for path, fingerprint in self.dependencies.items():
-                if file_id(file_bytes(path)) != fingerprint:
+                if disk_digest(path) != fingerprint:
                     raise MemoryProblem("write_conflict", f"文件在校验后发生变动 {path}")
             for idx, path in enumerate(self.new):
                 if self.old[path] is not None:
@@ -603,7 +615,7 @@ class MemoryEdit:
                 if data is None:
                     path.unlink()
                 else:
-                    atomic_bytes(path, data)
+                    atomic_bytes(path, data, journal=journal)
                 if file_bytes(path) != data:
                     raise MemoryProblem("write_conflict", f"写入校验失败 {path}")
             if backup:
@@ -980,7 +992,7 @@ def fengwang_template(config: ProjectConfig, date: "str | None" = None) -> str:
 1. Run `fengwang --query "topic"` with the project CLI. For evidence use `--intent history` or `--as-of YYYY-MM-DD`. Before a change use `--intent change`. Open up to three relevant sources first.
 2. With files only, follow [{ctx}]({ctx}/CONTEXT-INDEX.md) → domain → topic and scope → source. Use `memory-map.md` for additional history. See `coverage.md` in the context folder for declared workflows.
 3. Current rules and confirmed facts live in `{ctx}/`. Look up deliveries in `{config.task_dir}/` and `{config.changelog_dir}/`. Read `{config.plan_dir}/` for proposals and `{config.conversation_dir}/` for decisions and rejected approaches. State any missing evidence.
-4. Read `hotspot` for shared topics and outstanding work. Ask which task to resume if several are pending. Heat affects ordering only. Read-only requests never update heat.
+4. For a handoff run `progress`, or read `progress.md` and `handoff.md` if present. Verify limits and sources before acting. Confirm ambiguous choices. Save meaningful changes with `progress`. Read-only requests never update heat.
 5. Record confirmed changes and actual deliveries with the relevant CLI command. Preserve evidence, exceptions and superseded versions. Run `check` after writing.
 """
     return f"""# 蜂王 · {config.project_name}
@@ -990,7 +1002,7 @@ def fengwang_template(config: ProjectConfig, date: "str | None" = None) -> str:
 1. 用项目 CLI 执行 `fengwang --query "主题"`。追溯用 `--intent history` 或 `--as-of YYYY-MM-DD`，改动前用 `--intent change`。先看最相关的 1–3 条和来源。
 2. 只能读文件时，从[业务地图]({ctx}/CONTEXT-INDEX.md)进入领域、主题、适用范围和证据。按需查 `memory-map.md` 的历史索引。已声明的流程见业务目录下的 `coverage.md`。
 3. 现行规则和已确认事实见 `{ctx}/`，交付证据见 `{config.task_dir}/` 和 `{config.changelog_dir}/`。`{config.plan_dir}/` 保存方案，`{config.conversation_dir}/` 保存解释与否决。缺少证据请明说。
-4. 用 `hotspot` 查看项目共享主题和下一步。多项待办请先确认继续哪项。热度只辅助排序。只读请求不升温。
+4. 接手先用 `progress`，或查看已有的 `progress.md` 和 `handoff.md`。先核实限制与依据，有歧义再确认。关键变化用 `progress` 保存。热点只辅助检索。只读请求不升温。
 5. 按实际事件登记确认、变更与交付。保留依据、例外和旧版本。写入后运行 `check`。
 """
 
@@ -1039,11 +1051,13 @@ def host_snippet(config: ProjectConfig) -> str:
         return f"""## FengChao Business Memory
 
 - Follow `{SKILL_INSTALL_DIR}/SKILL.md`. Read `{entry}` and use `python3 {CLI_RELATIVE} fengwang --query "topic"`. Open up to three relevant sources first.
+- For "continue", run `progress` first. Verify scope, last result, constraints and confirmed step. Follow `{SKILL_INSTALL_DIR}/references/progress.md` to save meaningful changes, especially before waiting or switching agents.
 - Check `--intent change` before edits. Read-only queries never write memory. Keep proposals, confirmations and deliveries distinct.
 - After a real delivery run `maintain` with evidence, validation and changed files, then `check`."""
     return f"""## 蜂巢业务记忆
 
 - 遵循 `{SKILL_INSTALL_DIR}/SKILL.md`。先读 `{entry}`，用 `python3 {CLI_RELATIVE} fengwang --query "主题"` 检索，按需读前 3 条来源。
+- “继续”先查 `progress`，核对目标、停点、限制和明确待办。按 `{SKILL_INSTALL_DIR}/references/progress.md` 保存关键变化，特别在等待、暂停或换 Agent 前。
 - 修改前用 `--intent change` 查影响与否决。只读查询不写记忆。分开记录计划、已确认事实和实际交付。
 - 交付后用 `maintain` 登记证据、验证结果与变更文件，再运行 `check`。"""
 
@@ -1120,7 +1134,7 @@ def thin_skill_entry(config: ProjectConfig) -> str:
         )
     return f"""---
 name: fengchao-business-memory
-description: Retrieve current rules, history, shared topics and change impacts. Record decisions and deliveries. Follow {SKILL_INSTALL_DIR}/SKILL.md in the project root.
+description: Resume work when asked to continue (继续), check project progress, rules, history and impacts. Save decisions, handoffs and deliveries. Follow {SKILL_INSTALL_DIR}/SKILL.md in the project root.
 ---
 
 # FengChao Business Memory (thin entry)
@@ -1382,10 +1396,16 @@ LEGACY_SKILL_DIGESTS = {
     # v0.4.0 / v0.4.1
     "94afbf3390213956056b011a113a30fa7d219366b5d1de6b276d53ca7e13013f",
     "e8561bb1f7de859896f206cd00f372a51a4afc1296de7f95e2f18451610e73d2",
+    # v0.4.2
+    "554ffa49ecbfb340dc3ec5ebdefd1ee7f05972d5ab118addd5f4a34c8ae11bcd",
+    "c3a5a366277b9a0da60d6eb07902a294fa066afec822cbe744d4502bcbec1d79",
 }
 
 # 其余 v0.3 适配文件仅在去除可配置路径后逐字节匹配已发布模板时替换。
 LEGACY_ADAPTER_DIGESTS = {
+    # v0.4.2 Cursor rule
+    "27d84e4d96c086442ef64eed260d020debb4310cc7c7881d3085366e03de5046",
+    "c399f0c501b45451931751f219ec2af5f86f027f4582dab96005974fcc389dff",
     "0df28a1aae05a705d04dfa618ebf266dfcd0758d6f937af2d046f6554bac64aa",
     "1a92eebaea51e577d6cb93a1b48f3ae83387bb40e0a38115e0ca0b82dda14ffc",
     "42743f0e7e2710053c24be2400c7462e5d589aede5602b83fba9311016326a8e",
@@ -1623,6 +1643,10 @@ description: Use FengChao (蜂巢) to resume a project, check current business r
 - 只有聊天或附件时，优先使用已提供的 `fengwang` 查询结果或 `FENGWANG.md`。缺少依据时，只请求与问题相关、已经脱敏的索引片段或来源。不要索取整个仓库、账号或凭据。
 - 可读文件时，从 `.fengchao/config.yaml` 找 `memory_root`，默认从 `fengchao/FENGWANG.md` 开始，再看 `business-context/CONTEXT-INDEX.md` 与匹配的领域。旧项目可能从 `fengwang/FENGWANG.md` 进入。
 - 确实能访问用户授权的原项目且可以运行 Python 时，先读 `.fengchao/skill/SKILL.md`，在项目根运行 `python3 .fengchao/skill/scripts/fengchao.py fengwang --query "主题"`。按意图加 `--intent history` 或 `--intent change`。遵守项目停用和只读要求。
+
+## 用户说“继续”或问当前进展
+
+优先读 `progress` 的结果，或使用已提供的 `progress.md`、`progress-log/OPEN.md` 和 `handoff.md`。用几句话交代目标、上次停点、关键决定和原因、限制、阻塞、待办与核实时间。只在追问时展开最近十条进展或按事项追溯月日志。将用户确认的待办和建议分开。多个合理候选时先列出，执行前再确认。已结束的事不要重做。材料过时、版本变化、冲突或缺少授权时先核实。未连接原项目时只整理待写回草稿。
 
 ## 按证据回答
 
@@ -1937,6 +1961,16 @@ def status_project(project: Path, args: argparse.Namespace) -> int:
     diagnostics.extend(historical)
     delivery = delivery_state(project, config)
     topics = ranked_topics(layout)
+    progress = {}
+    try:
+        work = WorkJournal(layout, config).load()
+        progress = {"open": len(work.open), "events": work.index["seq"]}
+        if work.files:
+            ref = work.index["recent"][0]
+            progress["latest"] = work_row(work.event(ref), brief=True)
+            progress["entry"] = relative(work.page, layout.project)
+    except MemoryProblem as error:
+        diagnostics.append(error.diag)
 
     payload = {
         "version": __version__,
@@ -1953,7 +1987,7 @@ def status_project(project: Path, args: argparse.Namespace) -> int:
         "check": health,
         "structure_errors": sum(d.severity == "error" for d in check_errors),
         "quality": {"warnings": sum(d.severity == "warning" for d in quality), "coverage": coverage},
-        "delivery": delivery, "topics": topics,
+        "delivery": delivery, "topics": topics, "progress": progress,
     }
     if args.format == "json":
         return emit_envelope("status", diagnostics, fmt="json", payload=payload, warn_mode=True)
@@ -1974,6 +2008,9 @@ def status_project(project: Path, args: argparse.Namespace) -> int:
     print(f"- quality warnings: {payload['quality']['warnings']}  workflows: {coverage['state']} "
           f"({coverage['verified']}/{coverage['declared']})")
     print(f"- delivery: {delivery['state']}  files: {delivery['files']}")
+    if progress.get("events"):
+        last = progress["latest"]
+        print(f"- progress: {progress['open']} open · {last['work_id']} · {last['state']} · {last['description']}")
     for t in topics:
         print(f"- {t['domain']} / {t['topic']}  {t['heat']:.2f}  {t['next']}".rstrip())
     for diag in diagnostics:
@@ -3494,7 +3531,10 @@ def memory_markdown_files(layout: Layout) -> "list[Path]":
                     files.pop(path, None)
                 else:
                     files[path] = None
-    return list(files.keys())
+    # 月日志有独立的完整性、版本链和来源检查。通用归档器不能改写事件原文。
+    folder = layout.fengwang_dir / "progress-log"
+    return [p for p in files if not (p.parent == folder and (p.is_symlink() or WORK_MONTH.fullmatch(p.stem)))
+            and not (p == layout.fengwang_dir / "progress.md" and p.is_symlink())]
 
 
 def link_diagnostics(layout: Layout) -> "list[Diagnostic]":
@@ -3570,6 +3610,8 @@ class GitView:
         if name in self.generated and data == self.generated[name].encode():
             return b""
         if name in SKILL_ENTRY_PATHS and digest(data) in LEGACY_SKILL_DIGESTS:
+            return b""
+        if name == CURSOR_RULE_PATH and owned_adapter(self.config, name, data.decode("utf-8", "replace")):
             return b""
         if name in ("CLAUDE.md", "AGENTS.md"):
             data = data.replace(("\n"+JOIN_MARKER+"\n").encode(), b"")
@@ -3891,6 +3933,7 @@ def collect_check_diagnostics(
 
     diagnostics.extend(link_diagnostics(layout))
     diagnostics.extend(entry_diagnostics(layout, active_entries(layout)))
+    diagnostics.extend(audit_work(layout, config))
     if (durable_state(project) / "pending").exists():
         diagnostics.append(Diagnostic("error", "recovery_required", "存在未完成的记忆写入", fix="compact --recover"))
 
@@ -4049,6 +4092,7 @@ def maintain_project(project: Path, args: argparse.Namespace) -> int:
         if any(d.severity == "error" for d in diagnostics):
             return emit_envelope("maintain", diagnostics, fmt=fmt)
 
+    args.work_source = task_path or changelog_path
     payload = {"tier": tier, "created": created}
     if fmt == "json":
         return emit_envelope("maintain", diagnostics, fmt="json", payload=payload)
@@ -4070,6 +4114,7 @@ def plan_project(project: Path, args: argparse.Namespace) -> int:
     layout = resolve_layout(project, config)
     write_if_missing(layout.plan_dir / "PLAN-INDEX.md", plan_index_template(config))
     plan_path = next_record_path(layout.plan_dir, args.title)
+    args.work_source = plan_path
     write_text(plan_path, plan_record_content(config, args))
     update_plan_index(layout.plan_dir / "PLAN-INDEX.md", args, plan_path)
     update_memory_map(
@@ -4110,6 +4155,7 @@ def conversation_project(project: Path, args: argparse.Namespace) -> int:
         parsed.append((one_line(pair[0], "fact"), one_line(pair[1], "value")))
 
     conversation_path = next_record_path(layout.conversation_dir, args.title)
+    args.work_source = conversation_path
     facts_path = layout.context_dir / PROJECT_FACTS_FILE
     # 事实来源指向本次对话记录（相对 project-facts.md 所在目录）
     source_link = f"../{config.conversation_dir}/{conversation_path.name}"
@@ -4425,6 +4471,539 @@ def write_topics(layout, config, items):
         rows.append(f"| {e.domain} | {e.topic} | {e.day} | {e.recent:.8f} | {e.regular:.8f} | "
                     f"{' '.join(e.events)} |")
     write_text(layout.fengwang_dir / "hotspots.md", "\n".join(rows) + "\n")
+
+
+# 月日志保存每次工作变化。两个导航文件可由原日志重建，不参与现行规则合并。
+WORK_STATES = {"review": "待评审", "active": "进行中", "waiting": "等待确认",
+               "blocked": "受阻", "verifying": "待验证", "paused": "暂停",
+               "done": "已完成", "cancelled": "已取消"}
+WORK_CLOSED = ("done", "cancelled")
+WORK_KINDS = ("start", "progress", "decision", "validation", "correction", "plan",
+              "conversation", "delivery", "done", "cancel", "reopen")
+WORK_WINDOW = 10
+WORK_MONTH = re.compile(r"[0-9]{4}-(?:0[1-9]|1[0-2])")
+WORK_REF = re.compile(WORK_MONTH.pattern + r"-[a-f0-9]{24}")
+WORK_ID = re.compile(r"[\w][\w.-]{0,63}")
+WORK_MARK = "<!-- FENGCHAO:progress:v1 -->\n"
+WORK_OPEN = "<!-- FENGCHAO:open:v1 -->\n"
+WORK_LOG = "<!-- FENGCHAO:progress-log:v1 -->\n"
+WORK_FIELDS = ("title", "goal", "domain", "topic", "summary", "decision", "reason",
+               "constraint", "blocker", "next", "validation", "evidence", "branch")
+
+
+def work_json(data):
+    return json.dumps(data, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+
+def work_field(value, key):
+    if not isinstance(value, str) or len(value) > 360 or len(value.splitlines()) > 1 or "](" in value:
+        raise MemoryProblem("invalid_memory_input", f"{key} 应为简短摘要（最多 360 字），来源请用 --source")
+    return one_line(value, key)
+
+
+def work_conflict(message):
+    return MemoryProblem("progress_conflict", message, fix="保留日志，重新读取 progress --id 及其依据，核对后再写")
+
+
+def work_index_error(message):
+    return MemoryProblem("progress_index", message, fix="核对月日志，运行 compact --reindex 预览，再决定是否 --apply")
+
+
+def work_path(project, path):
+    """同时检查文件和上级目录，避免误读或写穿符号链接。"""
+    rel = path.relative_to(project)
+    if (not rel.parts or any(p in (".git", ".fengchao", "..") for p in rel.parts)
+            or any((project / parent).is_symlink() for parent in (rel, *rel.parents))
+            or not contained(path, project)):
+        raise MemoryProblem("invalid_source", f"进度路径不安全 {rel}")
+    return path
+
+
+def work_branch(project):
+    if not (project / ".git").exists():
+        return ""
+    try:
+        result = subprocess.run(["git", "--no-optional-locks", "symbolic-ref", "--short", "-q", "HEAD"],
+                                cwd=project, capture_output=True, timeout=1)
+        if result.returncode == 1:
+            result = subprocess.run(["git", "--no-optional-locks", "rev-parse", "--verify", "HEAD"],
+                                    cwd=project, capture_output=True, timeout=1)
+        return work_field(result.stdout.decode().strip(), "branch") if not result.returncode else ""
+    except (MemoryProblem, OSError, UnicodeError, subprocess.TimeoutExpired):
+        return ""
+
+
+def work_source_path(layout, name):
+    """按项目相对路径取证。归档或迁移后的记录按类型和文件名重新定位。"""
+    if Path(name).is_absolute():
+        raise MemoryProblem("invalid_source", "请使用项目相对路径记录进度依据")
+    path = work_path(layout.project, layout.project / work_field(name, "source"))
+    if path == layout.fengwang_dir / "progress.md" or layout.fengwang_dir / "progress-log" in path.parents:
+        raise MemoryProblem("invalid_source", "进度记录不可作为自身的依据")
+    for _, folder in layout.record_dirs():
+        if RECORD_FILE_RE.fullmatch(path.name) and path.parent in (folder, folder/"archive",
+                layout.project/folder.name, layout.project/folder.name/"archive"):
+            for base in (folder, folder/"archive"):
+                candidate = work_path(layout.project, base / path.name)
+                if live_file(candidate):
+                    path = candidate
+                    break
+    return path
+
+
+def work_source(layout, name):
+    path = work_source_path(layout, name)
+    tx = _pending.get()
+    if tx and path in tx.new and tx.new[path] is not None:
+        return relative(path, layout.project), digest(tx.new[path])
+    if not path.is_file():
+        raise MemoryProblem("invalid_source", f"进度依据缺失 {name}")
+    result = disk_digest(path)
+    if result is None:
+        raise MemoryProblem("invalid_source", f"进度依据缺失 {name}")
+    if tx:
+        tx.dependencies.setdefault(path, result)
+    return relative(path, layout.project), result
+
+
+def work_ref(event):
+    body = {k: v for k, v in event.items() if k != "event_id"}
+    return event["updated"][:7] + "-" + digest(work_json(body).encode())[:24]
+
+
+def work_link(ref, base=""):
+    return f"[{ref}]({base}{ref[:7]}.md#{ref})"
+
+
+def work_block(event):
+    return (f'\n## {event["event_id"]}\n\n'
+            f'{event["updated"]} · {event["work_id"]} · {event["kind"]} · {event["state"]}\n\n'
+            f'{event["summary"]}\n\n```json\n{work_json(event)}\n```\n')
+
+
+def work_valid(event, month):
+    if not isinstance(event, dict) or not all(isinstance(event.get(k), str) for k in (
+            *WORK_FIELDS, "work_id", "kind", "updated", "state", "previous", "request",
+            "event_id", "decision_at")):
+        return False
+    if (type(event.get("seq")) is not int or event["seq"] < 1 or not WORK_ID.fullmatch(event["work_id"])
+            or event["state"] not in WORK_STATES or event["kind"] not in WORK_KINDS
+            or event["updated"][:7] != month or not re.fullmatch("[a-f0-9]{64}", event["request"])
+            or event["event_id"] != work_ref(event)
+            or not isinstance(event.get("sources"), dict)):
+        return False
+    if (any(not event[k] for k in ("goal", "summary", "title", "topic", "domain"))
+            or (event["state"] == "done" and not event["validation"])
+            or (event["state"] in ("waiting", "blocked") and not event["blocker"])
+            or any(event[k] and not WORK_REF.fullmatch(event[k]) for k in ("previous", "decision_at"))):
+        return False
+    for key in WORK_FIELDS:
+        if event[key]:
+            work_field(event[key], key)
+    for path, sha in event["sources"].items():
+        if not isinstance(sha, str) or not re.fullmatch("[a-f0-9]{64}", sha):
+            return False
+        work_field(path, "source")
+    try:
+        return all(dt.datetime.fromisoformat(event[key]).tzinfo is not None
+                   for key in ("updated", "validated_at") if key in event)
+    except (ValueError, TypeError):
+        return False
+
+
+def work_labels(en):
+    return ({"goal": "Goal", "decision": "Decision", "reason": "Why", "constraint": "Limits",
+             "blocker": "Waiting on", "validation": "Validation", "evidence": "Evidence",
+             "confirmed_next": "Confirmed step", "next": "Suggested step"}
+            if en else
+            {"goal": "目标", "decision": "决定", "reason": "理由", "constraint": "限制",
+             "blocker": "阻塞", "validation": "验证", "evidence": "凭据",
+             "confirmed_next": "已确认待办", "next": "建议下一步"})
+
+
+class WorkJournal:
+    """按引用读取所需月份，仅在审计、重建时回放全部日志。"""
+
+    def __init__(self, layout, config):
+        self.layout = layout
+        self.config = config
+        self.en = is_en(config)
+        self.page = work_path(layout.project, layout.fengwang_dir / "progress.md")
+        self.folder = work_path(layout.project, layout.fengwang_dir / "progress-log")
+        self.directory = work_path(layout.project, self.folder / "OPEN.md")
+        self.cache = {}
+        self.open = {}
+        self.index = {"months": {}, "last": {}, "closed": {}, "recent": [], "decisions": [], "seq": 0}
+        self.files = {}
+        if self.folder.exists() and not self.folder.is_dir():
+            raise MemoryProblem("unsafe_managed_block", "progress-log 已被占用，请保留原文件并核对路径")
+        for path in self.folder.glob("*.md"):
+            if path != self.directory:
+                if not WORK_MONTH.fullmatch(path.stem):
+                    raise work_conflict(f"发现未识别的日志副本 {path.name}，请先核对分叉")
+                self.files[path.stem] = work_path(layout.project, path)
+
+    def managed(self, path, mark):
+        exists = live_file(path)
+        content = read_text(path) if not exists or path.is_file() else ""
+        if exists and not content.startswith(mark):
+            raise MemoryProblem("unsafe_managed_block", f"保留同名自有文件 {path.name}",
+                                fix="确认文件归属，先备份并解决命名冲突")
+        return content
+
+    def load(self, *, replay=False, writing=False):
+        # 老项目可能已经有自建的 progress.md。没有蜂巢目录和标记时继续读旧待办，
+        # 首次尝试写入才提示命名冲突，避免把原本健康的旧项目判为损坏。
+        if (not writing and not self.files and not live_file(self.directory) and self.page.is_file()
+                and not read_text(self.page).startswith(WORK_MARK)):
+            return self
+        page = self.managed(self.page, WORK_MARK)
+        directory = self.managed(self.directory, WORK_OPEN)
+        if not self.files:
+            if page or directory:
+                raise work_conflict("月日志缺失，禁止用空视图覆盖已有进度")
+            return self
+        if replay:
+            return self.replay(page)
+        try:
+            body, sep, checksum = page.rpartition("\n<!-- SHA256 ")
+            if not sep or checksum != digest((body + directory).encode()) + " -->\n":
+                raise ValueError
+            self.index = json.loads(body.split("\n<!-- INDEX ", 1)[1][:-4])
+            idx = self.index
+            if (not isinstance(idx, dict) or not isinstance(idx["months"], dict)
+                    or set(idx["months"]) != self.files.keys() or not isinstance(idx["closed"], dict)
+                    or not isinstance(idx["last"], dict) or set(idx["last"]) != self.files.keys()
+                    or not all(type(n) is int for n in idx["last"].values())
+                    or type(idx["seq"]) is not int or not isinstance(idx["recent"], list)
+                    or not isinstance(idx["decisions"], list) or len(idx["decisions"]) > WORK_WINDOW
+                    or len(idx["recent"]) != min(WORK_WINDOW, idx["seq"]) or idx["seq"] <= 0):
+                raise ValueError
+            for line in directory.splitlines():
+                if line.startswith("| ") and line.endswith(" |"):
+                    key, title, domain, topic, state, link = line[2:-2].split(" | ")
+                    ref = link[1:].partition("]")[0]
+                    if (not WORK_ID.fullmatch(key) or not WORK_REF.fullmatch(ref) or key in self.open
+                            or state not in WORK_STATES or state in WORK_CLOSED or link != work_link(ref)):
+                        raise ValueError
+                    self.open[key] = (title, domain, topic, state, ref)
+            if (not self.open and not idx["closed"]) or self.open.keys() & idx["closed"].keys():
+                raise ValueError
+        except (ValueError, TypeError, IndexError, KeyError, RecursionError):
+            raise work_index_error("进度入口与未结目录不一致或日志月份变化")
+        return self
+
+    def month(self, month, *, replay=False):
+        if month not in self.cache:
+            if month not in self.files:
+                raise work_index_error(f"缺少日志 {month}")
+            path = self.files[month]
+            text = self.managed(path, WORK_LOG)
+            checksum = digest(text.encode())
+            if not replay and self.index["months"].get(month) != checksum:
+                raise work_conflict(f"月日志发生分叉或被编辑 {path.name}，请先核对")
+            try:
+                events = [json.loads(s) for s in re.findall(r"^```json\n(.+)\n```$", text, re.M)]
+                if (not events or not all(work_valid(e, month) for e in events)
+                        or text != WORK_LOG + f"# {month}\n" + "".join(map(work_block, events))
+                        or any(a["seq"] >= b["seq"] for a, b in zip(events, events[1:]))):
+                    raise ValueError
+            except (ValueError, TypeError, RecursionError):
+                raise work_conflict(f"月日志格式、顺序或内容校验失败 {path.name}")
+            self.index["months"][month] = checksum
+            self.cache[month] = {event["event_id"]: event for event in events}
+        return self.cache[month]
+
+    def event(self, ref):
+        if not isinstance(ref, str) or not WORK_REF.fullmatch(ref):
+            raise work_index_error("无效的进度引用")
+        event = self.month(ref[:7]).get(ref)
+        if not event:
+            raise work_index_error(f"找不到事件 {ref}")
+        return event
+
+    def head(self, key):
+        ref = self.open[key][-1] if key in self.open else self.index["closed"].get(key)
+        event = self.event(ref) if ref else None
+        if event and event["work_id"] != key:
+            raise work_index_error("事项编号与日志不一致")
+        return event
+
+    def advance(self, event):
+        key, ref = event["work_id"], event["event_id"]
+        old = self.head(key)
+        if (event["seq"] != self.index["seq"] + 1
+                or event["previous"] != (old["event_id"] if old else "")
+                or (event["kind"] == "reopen") != bool(old and old["state"] in WORK_CLOSED)
+                or (event["kind"] == "start" and old)
+                or (event["decision_at"] and (not old or event["decision_at"] !=
+                    (old["decision_at"] or old["event_id"]) or event["decision"] != old["decision"]))):
+            raise work_conflict(f"事项 {key} 的前后版本不连续或存在分叉")
+        self.open.pop(key, None)
+        if event["state"] in WORK_CLOSED:
+            self.index["closed"][key] = ref
+        else:
+            self.index["closed"].pop(key, None)
+            self.open[key] = tuple(event[k] for k in ("title", "domain", "topic", "state", "event_id"))
+        self.index["seq"] = event["seq"]
+        self.index["last"][ref[:7]] = event["seq"]
+        self.index["recent"] = [ref, *self.index["recent"][:WORK_WINDOW-1]]
+        if event["decision"] and not event["decision_at"]:
+            self.index["decisions"] = [ref, *self.index["decisions"][:WORK_WINDOW-1]]
+
+    def replay(self, page):
+        events = [event for month in self.files for event in self.month(month, replay=True).values()]
+        for event in sorted(events, key=lambda e: e["seq"]):
+            self.advance(event)
+        # 仍能辨认的旧索引可以发现缺失的尾部，以及另一份格式有效但不同的历史。
+        if page:
+            try:
+                previous = json.loads(page.split("\n<!-- INDEX ", 1)[1].split(" -->\n")[0])
+                if type(previous.get("seq")) is int and previous["seq"] > self.index["seq"]:
+                    raise work_conflict("月日志尾部缺失，请从保留的副本恢复")
+                body, _, tail = page.rpartition("\n<!-- SHA256 ")
+                valid = digest((body + read_text(self.directory)).encode()) + " -->\n" == tail
+                if (valid and previous.get("recent") and previous["seq"] > 0
+                        and not any(e["seq"] == previous["seq"] and e["event_id"] == previous["recent"][0]
+                                    for e in events)):
+                    raise work_conflict("现有索引和日志指向不同历史，保留两份原件后核对")
+            except (ValueError, IndexError, AttributeError, RecursionError):
+                pass
+        return self
+
+    def history(self, key, kind, domain, limit):
+        def match(e):
+            return ((not domain or e["domain"] == domain) and (not kind or e["kind"] == kind
+                    or (kind == "decision" and e["decision"] and not e["decision_at"])))
+        if key:
+            event = self.head(key)
+            result = []
+            while event and len(result) < limit:
+                if match(event):
+                    result.append(event)
+                prior = event["previous"]
+                if not prior or len(result) == limit:
+                    break
+                older = self.event(prior)
+                if older["work_id"] != key or older["seq"] >= event["seq"]:
+                    raise work_conflict("进度历史链不一致")
+                event = older
+            return result
+        if kind in ("", "decision") and not domain and limit <= WORK_WINDOW:
+            field = "decisions" if kind else "recent"
+            return [self.event(ref) for ref in self.index[field][:limit]]
+        # 以序号而非月份排序，允许协作者在跨时区的月界两侧追加记录。
+        rows = []
+        for month, high in sorted(self.index.get("last", {}).items(), key=lambda i: -i[1]):
+            if len(rows) >= limit and rows[limit-1]["seq"] > high:
+                break
+            rows.extend(e for e in self.month(month).values() if match(e))
+            rows.sort(key=lambda e: -e["seq"])
+            del rows[limit:]
+        return rows
+
+    def views(self):
+        en = self.en
+        directory = [WORK_OPEN + ("# Open work" if en else "# 未结束事项"), "",
+                     ("|ID|Title|Domain|Topic|State|Latest|" if en else "|编号|标题|领域|主题|状态|最近一次|"),
+                     "|---|---|---|---|---|---|"]
+        for key, (title, domain, topic, state, ref) in self.open.items():
+            directory.append(f"| {key} | {title} | {domain} | {topic} | {state} | {work_link(ref)} |")
+        listing = "\n".join(directory) + "\n"
+        lines = [WORK_MARK + ("# Current work" if en else "# 当前工作"), ""]
+        if self.open:
+            lead_id = next((key for key in reversed(self.open) if self.open[key][3] in ("active", "verifying")),
+                           next(reversed(self.open)))
+            lead = self.head(lead_id)
+            state = lead["state"] if en else WORK_STATES[lead["state"]]
+            lines.extend([f'**{lead["work_id"]} · {lead["title"]} · {state}**  {lead["updated"]}',
+                          "", lead["summary"], ""])
+            for key, label in work_labels(en).items():
+                if lead.get(key):
+                    if key == "validation" and lead.get("validated_at") != lead["updated"]:
+                        label += " " + lead.get("validated_at", lead["updated"])
+                    link = (" " + work_link(lead["decision_at"], "progress-log/")
+                            if key == "decision" and lead["decision_at"] else "")
+                    lines.append(f'- {label} · {lead[key]}{link}')
+            lines.extend(f"- `{source}`" for source in list(lead["sources"])[:3])
+            lines.append("")
+            others = [key for key in reversed(self.open) if key != lead_id]
+            for key in others[:3]:
+                title, domain, topic, state, ref = self.open[key]
+                lines.append(f"- {key} · {title} · {state if en else WORK_STATES[state]} "
+                             + work_link(ref, "progress-log/"))
+            if others:
+                lines.append("")
+        else:
+            lines.append("No open work recorded.\n" if en else "未找到尚在进行的工作记录。\n")
+        label = "Open work" if en else "全部未结事项"
+        lines.extend([f"[{label} ({len(self.open)})](progress-log/OPEN.md)",
+                      ("Check `handoff.md` for confirmed steps. Recheck evidence before resuming." if en else
+                       "明确待办另见 `handoff.md`（如有）。继续前先核实依据和当前授权。"),
+                      "", "## Recent changes" if en else "## 最近进展", ""])
+        for ref in self.index["recent"]:
+            event = self.event(ref)
+            state = event["state"] if en else WORK_STATES[event["state"]]
+            lines.append(f'- {event["updated"]} · {event["work_id"]} · {state} · {event["summary"]} '
+                         + work_link(ref, "progress-log/"))
+        body = "\n".join(lines) + "\n\n<!-- INDEX " + work_json(self.index) + " -->"
+        page = body + "\n<!-- SHA256 " + digest((body + listing).encode()) + " -->\n"
+        return page, listing
+
+    def save(self, event):
+        if not work_valid(event, event["updated"][:7]):
+            raise MemoryProblem("invalid_memory_input", "进度字段不完整或无效")
+        month = event["updated"][:7]
+        path = work_path(self.layout.project, self.folder / (month + ".md"))
+        if month in self.files:
+            self.month(month)
+            text = read_text(path)
+        else:
+            if live_file(path):
+                raise work_conflict("写入期间新增了同月日志")
+            text = WORK_LOG + f"# {month}\n"
+            self.files[month] = path
+            self.cache[month] = {}
+        self.advance(event)
+        self.cache[month][event["event_id"]] = event
+        text += work_block(event)
+        self.index["months"][month] = digest(text.encode())
+        write_text(path, text)
+        page, listing = self.views()
+        write_text(self.page, page)
+        write_text(self.directory, listing)
+
+
+def prepare_work(layout, config, args):
+    if (durable_state(layout.project) / "pending").exists():
+        raise MemoryProblem("recovery_required", "存在未完成的记忆写入，请先核对 compact --recover")
+    if not config.enabled:
+        raise MemoryProblem("invalid_memory_input", "项目已停用，未写入工作进度")
+    if not WORK_ID.fullmatch(args.work_id):
+        raise MemoryProblem("invalid_memory_input", "请提供稳定的 --id（1–64 个文字、数字、点、下划线或短横线）")
+    journal = WorkJournal(layout, config).load(writing=True)
+    old = journal.head(args.work_id)
+    # 在正式记录命令规范化路径、分配新编号之前生成重试指纹。
+    payload = {k: v for k, v in vars(args).items()
+               if k not in ("func", "format", "effective", "limit", "budget", "query", "intent")}
+    request = digest(work_json(payload).encode())
+    if old and old["request"] == request:
+        return journal, old, ""
+    if old and (getattr(args, "action", "") == "start" or args.expect != old["event_id"]):
+        raise work_conflict(f"{args.work_id} 已有更新，请核实 --expect {old['event_id']}")
+    if not old and (args.expect or (args.command != "plan" and getattr(args, "action", "") != "start")):
+        raise work_conflict("找不到事项，请核实编号或用 progress start 新建")
+    if bool(old and old["state"] in WORK_CLOSED) != (getattr(args, "action", "") == "reopen"):
+        raise work_conflict("已结事项须用 reopen 说明重开原因，未结事项不可重开")
+    return journal, old or {}, request
+
+
+def record_work(journal, old, request, args):
+    """与关联记录共用一笔 MemoryEdit，追加一次变化及其完整停点。"""
+    layout = journal.layout
+    direct = args.command == "progress"
+    action = args.action if direct else "update"
+    state = (args.state if direct else args.work_state) or old.get("state", "review" if not direct else "active")
+    if action in ("done", "cancel", "reopen"):
+        state = {"done": "done", "cancel": "cancelled", "reopen": "active"}[action]
+    if not direct and args.command == "plan" and not old and state != "review":
+        raise work_conflict("计划只建立待评审事项，实际开工后用 progress update --state active")
+    if state == "done" and not direct and args.command != "maintain":
+        raise work_conflict("仅凭计划或讨论不能结项")
+    if direct:
+        if (args.kind and (action not in ("start", "update") or args.kind not in
+                           ("progress", "decision", "validation", "correction"))):
+            raise MemoryProblem("invalid_memory_input", "写入类型须与实际动作相符")
+        if action not in ("start", "update") and args.state:
+            raise MemoryProblem("invalid_memory_input", "结项、取消或重开时由动作决定状态")
+        kind = args.kind or ("progress" if action == "update" else action)
+        summary, next_step = args.summary, args.next_step
+        validation, evidence = args.validation, args.evidence
+        sources = args.source
+    else:
+        kind = {"maintain": "delivery", "plan-status": "plan"}.get(args.command, args.command)
+        summary = args.work_summary or getattr(args, "summary", "") or args.title
+        next_step = args.work_next
+        validation = " / ".join(getattr(args, "validation", None) or [])
+        evidence = " / ".join(getattr(args, "evidence", None) or [])
+        sources = [relative(args.work_source, layout.project)]
+    decision = getattr(args, "decision", "") if direct else args.work_decision
+    reason = args.reason if direct else args.work_reason
+    if direct and decision and action in ("start", "update") and not args.kind:
+        kind = "decision"
+    if kind == "decision" and not decision:
+        raise MemoryProblem("invalid_memory_input", "记录决定请说明 --decision 及 --reason")
+    if decision and not reason:
+        raise MemoryProblem("invalid_memory_input", "请补充决定的理由，未知时明确写待核实")
+    if reason and not decision:
+        raise MemoryProblem("invalid_memory_input", "请将理由与本次决定一同记录")
+    if state == "done" and (not validation or validation.strip().casefold() in
+                            ("未验收", "未验证", "未通过", "待验证", "失败", "pending", "failed", "unverified", "n/a")):
+        raise MemoryProblem("invalid_memory_input", "结项需要本次验收结论或用户结项依据 --validation")
+    if state in WORK_CLOSED and next_step:
+        raise work_conflict("结项后不可留下建议动作")
+    blocker = args.blocker if direct else args.work_blocker
+    if state in ("blocked", "waiting"):
+        blocker = blocker or old.get("blocker", "")
+        if not blocker:
+            raise MemoryProblem("invalid_memory_input", "请说明阻塞或等待的解除条件 --blocker")
+    elif blocker:
+        raise MemoryProblem("invalid_memory_input", "有阻塞时请设置状态 blocked 或 waiting")
+    if direct and old and (args.domain or args.topic):
+        raise work_conflict("事项领域与主题由首次登记确定，请核实编号")
+    title = (args.title if direct or not old else "") or old.get("title", "")
+    goal = (args.goal if direct or not old else "") or old.get("goal", "")
+    constraint = (args.constraint if direct else args.work_constraint) or old.get("constraint", "")
+    if direct and args.clear_constraint:
+        if args.constraint or not old or kind != "correction":
+            raise work_conflict("解除限制请用 update --kind correction --clear-constraint 并在摘要中说明依据")
+        constraint = ""
+    now = dt.datetime.now().astimezone().isoformat(timespec="seconds")
+    event = dict(work_id=args.work_id, seq=journal.index["seq"]+1, previous=old.get("event_id", ""),
+                 request=request, updated=now,
+                 title=work_field(title, "title"), goal=work_field(goal, "goal"),
+                 domain=old.get("domain") or slugify(args.domain or "general"),
+                 topic=old.get("topic") or getattr(args, "topic", "") or title,
+                 state=state, kind=kind, summary=work_field(summary, "summary"), branch=work_branch(layout.project),
+                 decision=decision or old.get("decision", ""), reason=reason or old.get("reason", ""),
+                 decision_at=((old["decision_at"] or old["event_id"]) if old.get("decision") and not decision else ""),
+                 constraint=constraint, blocker=blocker, next=next_step or "",
+                 validation=validation or "", evidence=evidence or "")
+    if validation:
+        event["validated_at"] = now
+    elif action != "reopen" and old.get("validation"):
+        event["validation"] = old["validation"]
+        event["validated_at"] = old.get("validated_at", old["updated"])
+    for key in WORK_FIELDS:
+        if event[key]:
+            event[key] = work_field(event[key], key)
+    # 只对本次明确核对的来源和实际交付所涉及的原有来源更新指纹。
+    if direct and len(sources) > 8:
+        raise MemoryProblem("invalid_memory_input", "当前停点最多 8 个关键来源，其他证据请在来源文件中索引")
+    current = dict(work_source(layout, name) for name in sources)
+    if not direct or not sources:
+        carried = dict(old.get("sources", {}))
+        if args.command == "maintain":
+            for name in set(args.changed_file).intersection(carried):
+                if (layout.project / name).is_file():
+                    carried[name] = work_source(layout, name)[1]
+                else:
+                    del carried[name]
+        current = {**{k: v for k, v in carried.items() if k not in current}, **current}
+    # JSON 的规范序与派生视图同序，重建不会因输入顺序不同而产生变更。
+    event["sources"] = dict(sorted(list(current.items())[-8:]))
+    event["event_id"] = work_ref(event)
+    key = event["domain"], event["topic"]
+    shared = any(k != args.work_id and row[1:3] == key for k, row in journal.open.items())
+    step = args.confirmed_next
+    if args.clear_confirmed or step:
+        if shared or (step and state in WORK_CLOSED):
+            raise work_conflict("同主题有多件工作或事项已结，无法唯一挂接明确待办")
+        update_handoff(layout, journal.config, key, work_field(step, "confirmed_next") if step else "")
+    elif state in WORK_CLOSED and not shared and key in handoff_items(layout):
+        raise work_conflict("尚有明确待办，请先核对，已完成可加 --clear-confirmed")
+    journal.save(event)
+    return event
 
 
 def handoff_items(layout):
@@ -4948,6 +5527,260 @@ def change_context(layout, results, entries, domains):
     return extra
 
 
+def work_mode(query):
+    q = re.sub(r"[\s，,。！？?!]+", "", query).casefold()
+    q = re.sub(r"^(?:请|帮我|麻烦|我们|咱们|这个项目|项目|目前项目|说说|看看)+", "", q)
+    if re.fullmatch(r"(?:继续(?:我昨天的事|上次的?(?:工作|任务|事情|事)?|之前的?工作|做|干|吧|推进)?|"
+                    r"接着(?:干|做|上次的工作)?|下一步(?:怎么做|做什么)?|continue|resume|pickupwhereweleftoff)", q):
+        return "resume"
+    if re.fullmatch(r"(?:(?:最近|近期|上次)(?:做过|作过|做了|作了|有过|有|的)?(?:哪些|什么|十次|10次|十条|10条)?"
+                    r"(?:决策|决定)(?:有哪些)?|recentdecisions|last10decisions)", q):
+        return "decision"
+    if re.fullmatch(r"(?:(?:最近|近期|上次)(?:的|十次|10次|十条|10条)?(?:工作)?(?:进展|进度|记录|变化)|"
+                    r"最近(?:做|干)了(?:啥|什么)|进度日志|工作日志|recentprogress|whatchanged)", q):
+        return "log"
+    if re.fullmatch(r"(?:(?:现在|当前|目前|上次|之前|刚才|最近|我们|项目|这个项目|的)*(?:在(?:忙|做|干)(?:啥|什么)|"
+                    r"(?:工作|项目)?(?:状态|进度|进展)(?:如何|怎样|怎么样|是什么|到哪了)?|"
+                    r"(?:忙|做|干|进行|推进)?到了?哪(?:一步|里|儿)?了?|(?:为什么|哪里|在哪)?卡(?:住)?(?:在哪|哪里)?了?)"
+                    r"(?:呢|啊|呀|啦)?|where(?:didweleaveoff|arewe)|what(?:areweworkingon|snext)|"
+                    r"(?:current|project|work)(?:status|progress)|还有哪些事卡着|有哪些事没做完)", q):
+        return "show"
+    return ""
+
+
+def named_work(query):
+    """仅用明确接手句式定位编号或完整标题，普通业务问题仍走业务路由。"""
+    q = query.strip(" \t。！？?!")
+    match = re.fullmatch(r"(?:请)?(?:继续|接着|resume\s+|continue\s+)\s*(.+?)", q, re.I)
+    if not match:
+        match = re.fullmatch(r"(?:查看|查询)?(.+?)(?:的)?(?:进度如何|进度|做到哪了|上次做到哪了)", q)
+    return match.group(1).strip(" “”\"‘’") if match else ""
+
+
+def work_review(layout, event, branch, en):
+    """记录只代表上次停点，不能因本次查询而变成已经核验。"""
+    reasons, paths = [], []
+    day = dt.datetime.fromisoformat(event["updated"])
+    elapsed = dt.datetime.now().astimezone() - day
+    if elapsed.days >= 30 or elapsed < -dt.timedelta(minutes=5):
+        reasons.append("check timestamp" if en else "记录已满 30 天或时间异常")
+    if event["branch"] and event["branch"] != branch:
+        reasons.append("branch changed" if en else "分支变化或无法核对")
+    for name, sha in event["sources"].items():
+        try:
+            path, current = work_source(layout, name)
+            paths.append(path)
+            if current != sha:
+                reasons.append(("changed " if en else "内容有变 ") + path)
+        except (MemoryProblem, ValueError, OSError):
+            reasons.append(("unavailable " if en else "依据缺失或不可读 ") + name)
+    if reasons:
+        return paths, Diagnostic("warning", "progress_review", event["work_id"] + " · " + " / ".join(reasons),
+                                 event["event_id"], "Review the last record before resuming" if en else
+                                 "仅代表上次记录，先核实依据、限制和授权")
+    return paths, None
+
+
+def audit_work(layout, config, *, reindex=False, review=False):
+    diagnostics = []
+    try:
+        journal = WorkJournal(layout, config).load(replay=True)
+        if not journal.files:
+            return diagnostics
+        page, directory = journal.views()
+        for path, content in ((journal.page, page), (journal.directory, directory)):
+            if read_text(path) != content:
+                if reindex:
+                    write_text(path, content)
+                else:
+                    diagnostics.append(work_index_error(f"请重建 {path.name}").diag)
+        branch = work_branch(layout.project)
+        for key in journal.open:
+            event = journal.head(key)
+            _, diag = work_review(layout, event, branch, journal.en)
+            if diag:
+                diagnostics.append(diag)
+        if review:
+            # 历史成果允许有后续改版。只检查历史引用是否仍能找到，不和旧版指纹比对。
+            seen = {name for key in journal.open for name in journal.head(key)["sources"]}
+            for month in journal.cache.values():
+                for event in month.values():
+                    for name in event["sources"].keys() - seen:
+                        seen.add(name)
+                        path = work_source_path(layout, name)
+                        if not path.is_file():
+                            diagnostics.append(Diagnostic("warning", "progress_review", f"历史依据缺失 {name}",
+                                                          event["event_id"], "核对成果或归档，保留原始记录"))
+    except MemoryProblem as exc:
+        if reindex:
+            raise
+        diagnostics.append(exc.diag)
+    return diagnostics
+
+
+def work_row(event, *, brief=False, historical=False):
+    ref = event["event_id"]
+    result = dict(type="progress", target=f"progress-log/{ref[:7]}.md#{ref}", work_id=event["work_id"],
+                  updated=event["updated"], state=event["state"], description=event["summary"], kind=event["kind"])
+    if historical:
+        result["historical"] = True
+    if brief:
+        if event["decision"] and not event["decision_at"]:
+            result.update(decision=event["decision"], reason=event["reason"])
+        return result
+    result.update(name=event["title"], event_id=ref)
+    for key in ("previous", "domain", "topic", "goal", "constraint", "decision", "decision_at",
+                "reason", "blocker", "next", "validation", "validated_at", "evidence", "branch"):
+        if event.get(key):
+            result[key] = event[key]
+    if historical and event["sources"]:
+        result["sources"] = list(event["sources"])[:3]
+    return result
+
+
+def work_digest_rows(rows, args, en):
+    """在总预算内先保留十个可定位的事件，再缩短每条的文字。"""
+    if not rows or args.budget > DEFAULT_ROUTE_BUDGET_BYTES:
+        return
+    allowance = (args.budget - 200 - len(args.query.encode())) // len(rows)
+    for row in rows:
+        size = len((work_json(row) if args.format == "json" else route_line(row, en)).encode())
+        if size <= allowance:
+            continue
+        fields = [key for key in ("description", "decision", "reason") if row.get(key)]
+        spare = allowance - size - 28 + sum(len(row[k].encode()) for k in fields)
+        per_field = max(12, spare // max(1, len(fields)))
+        for key in fields:
+            raw = row[key].encode()
+            if len(raw) > per_field:
+                row[key] = raw[:per_field-3].decode("utf-8", "ignore")+"…"
+                row["partial"] = True
+
+
+def work_background(layout, domain, en):
+    """最多给出一份方案和一份交付作为背景，不能推断它们正在进行。"""
+    seen = set()
+    for item in reversed(parse_memory_map_rows(read_text(layout.fengwang_dir / "memory-map.md"))):
+        name = item.record_type
+        if name not in ("plan", "changelog") or name in seen or (domain and item.domain != domain):
+            continue
+        folder = layout.plan_dir if name == "plan" else layout.changelog_dir
+        path = source_record(layout, item.link_target, folder)
+        if not path:
+            continue
+        content = read_text(path).splitlines()
+        state = fld(content, "计划状态", "Plan status") if name == "plan" else "historical"
+        if name == "plan" and state not in ("proposed", "approved"):
+            continue
+        seen.add(name)
+        yield dict(type=name, name=content[0].lstrip("# ") if content else path.name,
+                   description="Background only" if en else "仅供回顾，未证明工作仍在进行",
+                   domain=item.domain, updated=item.date, state=state, historical=True, target=item.link_target)
+        if len(seen) == 2:
+            break
+
+
+def read_work(layout, config, args, mode, name=""):
+    if (durable_state(layout.project) / "pending").exists():
+        raise MemoryProblem("recovery_required", "存在未完成的记忆写入，先核对 compact --recover")
+    journal = WorkJournal(layout, config).load()
+    en = journal.en
+    rows, diagnostics = [], []
+    domain = slugify(args.domain) if args.domain else ""
+    key = args.work_id
+    matches = None
+    if name and not key:
+        if name in journal.open or name in journal.index["closed"]:
+            key = name
+        else:
+            matches = {k for k, row in journal.open.items() if name in (row[0], row[2])}
+            if len(matches) == 1:
+                key = next(iter(matches))
+    if key and not WORK_ID.fullmatch(key):
+        raise MemoryProblem("invalid_memory_input", "无效的事项编号")
+    if mode in ("log", "decision"):
+        kind = "decision" if mode == "decision" else getattr(args, "kind", "")
+        events = journal.history(key, kind, domain, args.limit)
+        rows = [work_row(e, brief=args.limit > 1 and args.budget <= DEFAULT_ROUTE_BUDGET_BYTES,
+                         historical=True) for e in events]
+    else:
+        steps = handoff_items(layout)
+        counts = Counter(v[1:3] for v in journal.open.values())
+        keys = [k for k in reversed(journal.open) if (matches is None or k in matches)
+                and (not key or key == k) and (not domain or journal.open[k][1] == domain)]
+        ready = [k for k in keys if journal.open[k][3] in ("active", "verifying")
+                 or (journal.open[k][1:3] in steps and counts[journal.open[k][1:3]] == 1)]
+        if len(ready) == 1:
+            keys.remove(ready[0])
+            keys.insert(0, ready[0])
+        pending = [(topic, data) for topic, data in steps.items()
+                   if not key and (not name or name == topic[1])
+                   and (not domain or topic[0] == domain) and counts[topic] != 1]
+        if (len(ready) + len(pending) > 1 or any(counts[t] > 1 for t, _ in pending)
+                or (not ready and len(keys) > 1) or (matches and len(keys) > 1)):
+            diagnostics.append(Diagnostic("warning", "ambiguous_match",
+                                          "Multiple candidates. Confirm before acting." if en else
+                                          "有多个候选或同主题待办，执行前请确认事项编号"))
+        if not keys and not pending:
+            diagnostics.append(Diagnostic("info", "no_current_work", "No matching open work recorded." if en
+                                          else "未找到匹配的在办记录，历史结项不自动重开。"))
+            if key:
+                closed = journal.head(key)
+                if closed and (not domain or closed["domain"] == domain):
+                    rows.append(work_row(closed, historical=True))
+            elif not name:
+                latest = journal.history("", "", domain, 1)
+                if latest:
+                    rows.append(work_row(latest[0], historical=True))
+                else:
+                    rows.extend(work_background(layout, domain, en))
+        branch = work_branch(layout.project) if keys else ""
+        for i, k in enumerate(keys):
+            title, area, topic, state, ref = journal.open[k]
+            if i >= args.limit:
+                # 只传目录摘要用于统计截断数，无须为未展示的事项打开其他月份。
+                rows.append(dict(work_id=k, state=state))
+                continue
+            event = journal.head(k)
+            row = work_row(event, brief=i > 0)
+            if i > 0 and event["blocker"]:
+                row["blocker"] = event["blocker"]
+            row.update(name=title, domain=area, event_id=ref)
+            if (area, topic) in steps and counts[area, topic] == 1:
+                row["confirmed_next"] = steps[area, topic][1]
+            paths, review = work_review(layout, event, branch, en)
+            if paths:
+                row["sources"] = paths[:3]
+            if review:
+                row["review_required"] = True
+                diagnostics.append(review)
+            rows.append(row)
+        for (area, topic), (day, step) in pending:
+            rows.append(dict(target="handoff.md", type="handoff", domain=area, name=topic,
+                             description=step, score=0, state="pending", updated=day))
+    for row in rows:
+        if row.get("historical") and row.get("sources"):
+            row["sources"] = [relative(work_source_path(layout, name), layout.project) for name in row["sources"]]
+    ranked = [dict(rank=i+1, **row) for i, row in enumerate(rows)]
+    if mode in ("log", "decision") and len(ranked) > 1:
+        work_digest_rows(ranked, args, en)
+    return ranked, diagnostics
+
+
+def progress_project(project, args):
+    config = load_config(project)
+    if args.budget < 2 or args.limit < 1:
+        raise MemoryProblem("invalid_memory_input", "--budget 至少 2，--limit 至少 1")
+    if any(getattr(args, k) for k in ("expect", "goal", "title", "summary", "decision", "reason", "state",
+            "constraint", "clear_constraint", "topic", "blocker", "validation", "source", "evidence", "event",
+            "next_step", "confirmed_next", "clear_confirmed")):
+        raise MemoryProblem("invalid_memory_input", "查看进度时无法写入，请明确 start 或 update 等动作")
+    mode = "log" if args.kind else args.action
+    rows, diagnostics = read_work(resolve_layout(project, config), config, args, mode)
+    sys.stdout.write(packed_route(args, rows, diagnostics, config))
+    return EXIT_OK
+
+
 def route_results(layout, args):
     current = []
     diagnostics = []
@@ -4956,17 +5789,6 @@ def route_results(layout, args):
     if args.as_of:
         results = as_of_candidates(layout, args, query)
         add_uncertainty(results, args, diagnostics)
-    elif re.fullmatch(r"(?:请)?(?:继续|接着|继续我昨天的事|下一步|上次到哪了|continue|resume)[？?。 ]*",
-                      args.query.strip(), flags=re.I):
-        results = []
-        for key, (day, step) in handoff_items(layout).items():
-            if args.domain and key[0] != slugify(args.domain):
-                continue
-            heat = topics[key].weight(today()) if key in topics else 0
-            results.append(dict(target="handoff.md", type="handoff", domain=key[0], name=key[1],
-                                description=step, score=round(heat*100, 3), state="pending", updated=day))
-        if len(results) > 1:
-            diagnostics.append(Diagnostic("warning", "ambiguous_match", "有多个待办，请确认要继续哪一个"))
     else:
         current, history, entries = current_candidates(layout, args, query, topics)
         plans = []
@@ -5013,7 +5835,23 @@ def route_results(layout, args):
     return deduped, diagnostics
 
 
-def route_line(row):
+def route_line(row, en=False):
+    if row["type"] == "progress":
+        state = row["state"] if en else WORK_STATES[row["state"]]
+        if row.get("historical"):
+            state = ("history/" if en else "历史/") + state
+        parts = [f'{row["rank"]}. {row["work_id"]}', row.get("name"), state, row["updated"], row["description"]]
+        for k, label in work_labels(en).items():
+            if row.get(k):
+                when = row.get("validated_at") if k == "validation" else ""
+                if when and when != row["updated"]:
+                    label += " " + when
+                parts.append(label + " · " + row[k])
+        parts.extend(row.get("sources", []))
+        parts.append(row["target"])
+        if row.get("decision_at"):
+            parts.append(("decision " if en else "决定来源 ") + row["decision_at"])
+        return " — ".join(filter(None, parts))
     loc = row["target"] + (f":{row['line']}" if "line" in row else "")
     parts = [f"{row['rank']}. {loc}", f"{row['state']}/{row['type']}/{row['domain']}",
              row.get("name", ""), row.get("scope", ""), row["description"], row.get("effective", "")]
@@ -5040,7 +5878,7 @@ def packed_route(args, rows, diagnostics, config):
     encoded = lambda doc: json.dumps(doc, ensure_ascii=False, separators=(",", ":"))+"\n"
     fits = lambda content: len(content.encode("utf-8")) <= budget
     if args.format == "json":
-        doc = dict(command="fengwang", status=envelope_status(diagnostics),
+        doc = dict(command=args.command, status=envelope_status(diagnostics),
                    diagnostics=[d.to_dict() for d in diagnostics], query=args.query,
                    intent=args.intent, results=[], truncated=count, budget_bytes=budget)
         if args.as_of:
@@ -5064,7 +5902,8 @@ def packed_route(args, rows, diagnostics, config):
             doc["results"].pop()
             doc["truncated"] = count-i
             if i == 0:
-                for fields_to_keep in (("rank", "type", "state", "target", "line", "source", "name", "domain", "score"),
+                for fields_to_keep in (("rank", "type", "state", "target", "line", "source", "name", "domain", "score",
+                                        "work_id", "event_id", "historical", "review_required"),
                                        ("state", "target", "line")):
                     small = {k: row[k] for k in fields_to_keep if k in row}
                     small["partial"] = True
@@ -5087,7 +5926,7 @@ def packed_route(args, rows, diagnostics, config):
         return answer if fits(answer) else (message+"\n" if fits(message+"\n") else "")
     buf = header
     for i, row in enumerate(rows[:limit]):
-        line = route_line(row)+"\n"
+        line = route_line(row, en)+"\n"
         if not fits(buf+line+note(count-i-1)):
             if i == 0:
                 short = f"1. {row['target']} {row['state']}\n"
@@ -5109,7 +5948,20 @@ def fengwang_query(project: Path, args: argparse.Namespace) -> int:
                              "缺少蜂巢记忆，请先确认项目路径")], fmt=args.format)
     if args.budget < 2 or args.limit < 1 or not args.query.strip():
         raise MemoryProblem("invalid_memory_input", "查询不能为空，--budget 至少 2，--limit 至少 1")
-    rows, diagnostics = route_results(layout, args)
+    mode = work_mode(args.query)
+    name = named_work(args.query) if not mode and not args.work_id else ""
+    if (args.intent in ("current", "progress") and not args.as_of
+            and (mode or name or args.work_id or args.intent == "progress")):
+        explicit = args.intent == "progress"
+        args.intent = "progress"
+        if mode in ("log", "decision"):
+            args.limit = min(args.limit, WORK_WINDOW)
+        rows, diagnostics = read_work(layout, config, args, mode or "show", name)
+        if name and not rows and not explicit:
+            args.intent = "current"
+            rows, diagnostics = route_results(layout, args)
+    else:
+        rows, diagnostics = route_results(layout, args)
     sys.stdout.write(packed_route(args, rows, diagnostics, config))
     return EXIT_OK
 
@@ -5192,10 +6044,12 @@ def hook_project(project: Path, args: argparse.Namespace) -> int:
         cli = cli_invocation(project)
         if is_en(config):
             context = (f"FengChao project memory. Read `{entry}`, use `{cli} fengwang --query ...` "
-                       "and open only relevant sources. Check --intent change before edits. "
+                       "and open only relevant sources. For 'continue', run progress first. Save meaningful changes "
+                       "before pausing or switching agents. Check --intent change before edits. "
                        f"After a real delivery run `{cli} maintain ... --changed-file ...`.")
         else:
             context = (f"按 `{entry}` 接手项目。先用 `{cli} fengwang --query ...` 检索，按需展开前 3 条来源。"
+                       "问进展或继续先查 progress。暂停或切换前保存实际变化。"
                        f"修改前加 --intent change，真实交付后用 `{cli} maintain ... --changed-file ...` 维护记忆。")
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}},
                          ensure_ascii=False))
@@ -5409,6 +6263,8 @@ def plan_status_project(project: Path, args: argparse.Namespace) -> int:
         print(f"找不到 plan 记录：{args.record}", file=sys.stderr)
         return EXIT_FAILURE
 
+    args.work_source = plan_path
+    args.title = f"{plan_path.stem} · {args.status}"
     text = read_text(plan_path)
     text = re.sub(
         r"(- \*\*(?:计划状态|Plan status)\*\*：).*",
@@ -5692,6 +6548,7 @@ def doctor_project(project: Path, args: argparse.Namespace) -> int:
 
     diagnostics.extend(entry_diagnostics(layout, active_entries(layout)))
     diagnostics.extend(link_diagnostics(layout))
+    diagnostics.extend(audit_work(layout, config, review=True))
     quality, coverage = memory_quality(layout)
     diagnostics.extend(quality)
     # doctor 只建议不失败（红线 8：业务判断留给人）
@@ -5713,6 +6570,7 @@ def migrate_project(project: Path, args: argparse.Namespace) -> int:
         print(f"目标记忆根已存在：{root_name}/，请先处理后重试", file=sys.stderr)
         return EXIT_FAILURE
 
+    work = WorkJournal(layout, config).load()
     ensure_dir(root)
     moved: "list[str]" = []
     for dir_name in (
@@ -5727,11 +6585,20 @@ def migrate_project(project: Path, args: argparse.Namespace) -> int:
             shutil.move(str(source), str(root / dir_name))
             moved.append(f"{dir_name}/ -> {root_name}/{dir_name}/")
     fengwang_src = project / config.fengwang_dir
-    for fname in ("FENGWANG.md", "memory-map.md", "hotspots.md", "handoff.md"):
+    extra = ("progress.md", ) if work.files else ()
+    for fname in ("FENGWANG.md", "memory-map.md", "hotspots.md", "handoff.md", *extra):
         source = fengwang_src / fname
         if source.exists():
             shutil.move(str(source), str(root / fname))
             moved.append(f"{config.fengwang_dir}/{fname} -> {root_name}/{fname}")
+    if work.files:
+        target = root / "progress-log"
+        ensure_dir(target)
+        for source in (work.directory, *work.files.values()):
+            shutil.move(str(source), str(target / source.name))
+        moved.append(f"{config.fengwang_dir}/progress-log/ -> {root_name}/progress-log/")
+        if not any(work.folder.iterdir()):
+            work.folder.rmdir()
     if fengwang_src.exists() and not any(fengwang_src.iterdir()):
         fengwang_src.rmdir()
 
@@ -6048,11 +6915,29 @@ def build_parser() -> argparse.ArgumentParser:
         writer.add_argument("--no-heat", action="store_true", help="本次不更新热点")
     conversation.set_defaults(func=conversation_project)
 
+    progress = subparsers.add_parser("progress", help="Resume work or record a meaningful change.")
+    progress.add_argument("action", nargs="?", default="show",
+                          choices=("show", "log", "start", "update", "done", "cancel", "reopen"))
+    progress.add_argument("--id", "--work-id", dest="work_id", default="", help="同一目标使用稳定编号")
+    progress.add_argument("--limit", type=int, default=WORK_WINDOW)
+    progress.add_argument("--budget", type=int, default=DEFAULT_ROUTE_BUDGET_BYTES)
+    progress.add_argument("--kind", choices=WORK_KINDS, default="", help="日志按类型过滤，先筛选后取条数")
+    progress.add_argument("--state", choices=[s for s in WORK_STATES if s not in WORK_CLOSED], default="")
+    for key in ("title", "goal", "topic", "domain", "summary", "decision", "reason", "constraint",
+                "blocker", "validation", "evidence", "event"):
+        progress.add_argument("--" + key, default="")
+    progress.add_argument("--source", action="append", default=[], help="项目相对路径，重复传入本次依据")
+    progress.add_argument("--next", dest="next_step", default="", help="建议动作，不代表批准")
+    progress.add_argument("--clear-constraint", action="store_true")
+    add_format_argument(progress)
+    progress.set_defaults(func=progress_project, query="", intent="progress", as_of=None)
+
     fengwang = subparsers.add_parser("fengwang", help="Route a user request to relevant memory files.")
     fengwang.add_argument("--query", required=True)
     fengwang.add_argument("--limit", type=int, default=12)
     fengwang.add_argument("--budget", type=int, default=DEFAULT_ROUTE_BUDGET_BYTES, help="输出字节预算")
-    fengwang.add_argument("--intent", choices=("current", "change", "history"), default="current")
+    fengwang.add_argument("--intent", choices=("current", "change", "history", "progress"), default="current")
+    fengwang.add_argument("--work-id", default="", help="点名查看事项")
     fengwang.add_argument("--domain", default="", help="只在此领域查找")
     fengwang.add_argument("--scope", default="", help="优先读取指定范围，保留通用规则")
     fengwang.add_argument("--focus", default="", help="仅本次查询的关注点，不写入项目")
@@ -6120,6 +7005,17 @@ def build_parser() -> argparse.ArgumentParser:
     plan_status.add_argument("--status", required=True, choices=list(PLAN_STATUS_CHOICES))
     plan_status.add_argument("--link", action="append", default=[], help="落地后的任务或日志，可重复")
     plan_status.set_defaults(func=plan_status_project)
+
+    for writer in (plan, plan_status, conversation, maintain, progress):
+        if writer != progress:
+            writer.add_argument("--work-id", default="", help="关联已有事项，plan 可登记待评审事项")
+            writer.add_argument("--work-state", default="", choices=[s for s in WORK_STATES if s != "cancelled"])
+            for key in ("summary", "next", "blocker", "decision", "reason", "constraint"):
+                writer.add_argument("--work-" + key, default="")
+        writer.add_argument("--expect", default="", help="更新须携带上次读到的 event_id，防止覆盖")
+        step = writer.add_mutually_exclusive_group()
+        step.add_argument("--confirmed-next", default="", help="用户明确安排的下一步，写入 handoff")
+        step.add_argument("--clear-confirmed", action="store_true", help="确认该事项的明确待办已结束")
 
     doctor = subparsers.add_parser("doctor", help="Deep health check: legacy layout, orphans, dead rows.")
     add_format_argument(doctor)
@@ -6205,13 +7101,38 @@ def edit_memory(project, args):
     out = io.StringIO()
     token = _pending.set(tx)
     try:
+        linked = args.command == "progress" or bool(getattr(args, "work_id", ""))
+        if not linked and any(getattr(args, k, "") for k in (
+                "work_state", "work_summary", "work_next", "work_blocker", "work_decision", "work_reason",
+                "work_constraint", "confirmed_next", "clear_confirmed", "expect")):
+            raise MemoryProblem("invalid_memory_input", "关联进度需要 --work-id")
+        if linked:
+            journal, old, request = prepare_work(layout, config, args)
+            if not request:
+                return emit_envelope(args.command, [], fmt=getattr(args, "format", "text"),
+                                     ok_message="unchanged " + old["event_id"],
+                                     payload={"progress": work_row(old), "unchanged": True})
         with contextlib.redirect_stdout(out):
             if reindex:
                 diagnostics = ensure_record_links(layout, config)
+                diagnostics.extend(audit_work(layout, config, reindex=True))
                 diagnostics.extend(link_diagnostics(layout))
+                code = EXIT_OK
+            elif args.command == "progress":
                 code = EXIT_OK
             else:
                 code = args.func(project, args)
+            if linked and code == EXIT_OK:
+                event = record_work(journal, old, request, args)
+                if getattr(args, "format", "text") == "json":
+                    result = (json.loads(out.getvalue()) if out.getvalue() else
+                              {"command": args.command, "status": "ok", "diagnostics": []})
+                    result["progress"] = work_row(event)
+                    out.seek(0)
+                    out.truncate()
+                    print(work_json(result))
+                else:
+                    print(f'{event["work_id"]} · {event["state"]} · {event["event_id"]}')
         if code == EXIT_OK and args.command != "hotspot":
             problems = diagnostics if reindex else [
                 d for path, data in tx.new.items() if data is not None
@@ -6257,8 +7178,9 @@ def main(argv: "list[str] | None" = None) -> int:
             if args.command in ("enable", "disable", "uninstall"):
                 config = load_config(project)
                 validate_host_paths(project, config, install=args.command == "enable")
-        if args.command in ("plan", "plan-status", "conversation", "maintain", "archive", "compact") or (
-                args.command == "hotspot" and args.topic):
+        if (args.command in ("plan", "plan-status", "conversation", "maintain", "archive", "compact") or
+                (args.command == "hotspot" and args.topic) or
+                (args.command == "progress" and args.action not in ("show", "log"))):
             return edit_memory(project, args)
         return args.func(project, args)
     except KeyboardInterrupt:

@@ -8,7 +8,9 @@
 
 ## 新成员接手
 
-先读 `FENGWANG.md`。用简短业务词查现行规则，按需看 `business-context/CONTEXT-INDEX.md` 和来源。用 `fengwang --query "继续"` 查看待办。多个候选应让用户确认。修改前加 `--intent change` 核对例外、上下游与已否决选项。
+先读 `FENGWANG.md`。用 `fengwang --query "继续"` 查看已保存的状态与待办，按需看 `business-context/CONTEXT-INDEX.md` 和来源。多个候选时先说明各自进度，执行前确认目标。修改前加 `--intent change` 核对例外、上下游与已否决选项。
+
+同一目标沿用同一编号。更新时提供读到的 `event_id`，有冲突先核对新的停点。离线副本分叉时保留两边原件，确认业务顺序再登记更正。合并派生视图无法代替核对原始月日志。见[工作进度](../skills/fengchao-business-memory/references/progress.md)。
 
 ## 交付和评审
 

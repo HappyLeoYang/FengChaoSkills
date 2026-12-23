@@ -3,6 +3,7 @@
 | 事件 | 操作和边界 |
 |---|---|
 | 只读了解、追溯、评估 | `fengwang`，按需读取少量来源，不改记忆 |
+| 开工、阻塞、决定变化、暂停、验收 | [工作进度](progress.md) 保存必要停点和限制，同一事项连续更新。切换 Agent 前确认最新结果已保存 |
 | 最终方案 | `plan` 保存可追溯提案。仅批准不代表已经实施 |
 | 长期术语、拒绝、约束 | `conversation` 保存摘要。`--unverified` 存线索，`--rejected` 存明确否决 |
 | 用户确认登记的事实 | 读 [萃取清单第五节](extraction-quality.md)，核实名称、值、范围、来源与授权后执行 `conversation --confirmed-fact` |
